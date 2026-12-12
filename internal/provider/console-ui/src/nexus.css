@@ -1,0 +1,111 @@
+:root {
+  --nx-bg: #fff;
+  --nx-soft: #f5f7f9;
+  --nx-text: #202832;
+  --nx-muted: #626e7c;
+  --nx-line: #dce2e8;
+  --nx-accent: #176e62;
+  --nx-ok: #16825f;
+  --nx-bad: #bb404b;
+  --nx-warn: #a56913;
+  --nx-font: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+}
+html:is([data-theme='dark'], [data-cpa-theme='dark']) {
+  color-scheme: dark;
+  --nx-bg: #191c20;
+  --nx-soft: #23282e;
+  --nx-text: #e8edf1;
+  --nx-muted: #a5afbb;
+  --nx-line: #38414a;
+  --nx-accent: #167663;
+  --nx-ok: #5ccca7;
+  --nx-bad: #ff9195;
+  --nx-warn: #edb95f;
+}
+body {
+  font: 14px/1.5 var(--nx-font);
+  background: var(--nx-bg);
+  color: var(--nx-text);
+  margin: 0;
+}
+.nx-access {
+  max-width: 360px;
+  margin: 12vh auto;
+  padding: 18px;
+  color: var(--nx-text);
+}
+.nx-access h1 {
+  font-size: 22px;
+  margin: 8px 0 22px;
+}
+.nx-access form {
+  display: grid;
+  gap: 12px;
+}
+.nx-access label,
+.nx-access > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.nx-access input[type='password'],
+.nx-access button,
+.nx-icon,
+.nx-access input[type='checkbox'] {
+  border: 1px solid var(--nx-line);
+  border-radius: 6px;
+  background: var(--nx-bg);
+  color: var(--nx-text);
+  font: inherit;
+  accent-color: var(--nx-accent);
+}
+.nx-access input[type='password'] {
+  width: 100%;
+  padding: 10px;
+}
+.nx-access input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  min-height: 0;
+}
+.nx-access button,
+.nx-icon {
+  padding: 7px 12px;
+  cursor: pointer;
+}
+.nx-icon {
+  display: inline-grid;
+  place-items: center;
+  height: 34px;
+  width: 34px;
+  padding: 0;
+}
+.nx-access button.nx-primary {
+  background: var(--nx-accent);
+  color: white;
+  border-color: transparent;
+}
+.nx-access > div {
+  margin-top: 12px;
+  justify-content: space-between;
+}
+.nx-access > div button {
+  border: 0;
+  background: none;
+  color: var(--nx-muted);
+  padding: 6px 0;
+}
+.nx-notice {
+  color: var(--nx-warn);
+  background: var(--nx-soft);
+  padding: 10px 16px;
+  overflow-wrap: anywhere;
+}
+.nx-icon:hover {
+  background: var(--nx-soft);
+}
+:focus-visible {
+  outline: 2px solid var(--nx-ok);
+  outline-offset: 2px;
+}

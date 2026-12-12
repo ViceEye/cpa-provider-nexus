@@ -7,10 +7,20 @@ CLIProxyAPI. It connects multiple credential and model sources behind one CPA
 provider identity. The current release supports Kiro, Cline and WorkBuddy OAuth.
 
 The production runtime consists only of CLIProxyAPI and
-`cpa-provider-nexus-v0.10.4.so` (or `.dylib` on macOS, `.dll` on Windows). Kiro Gateway is the protocol reference and is not a
+`cpa-provider-nexus-v0.11.0.so` (or `.dylib` on macOS, `.dll` on Windows). Kiro Gateway is the protocol reference and is not a
 sidecar or runtime dependency.
 
 ## Current release
+
+### v0.11.0 · 2026-12-12
+
+- Nexus Console 与 Nexus Management 0.2.0 统一登录、主题和操作布局，均可独立使用。
+- 按宿主声明发现额度能力，支持单账户、筛选结果、全部和仅重试失败项。最多并发 4 个账户，同一账户合并在途任务。手动刷新绕过短时缓存，失败保留上次结果并标记过期，批量跳过已停用或无主动接口的账户。
+- 同一账户可以每天多次唤醒，每个时间点有独立 ID、模型、时区和启停状态。详见下方配置和额度支持表。
+
+控制台路径为 `/v0/resource/plugins/cpa-provider-nexus/console`。勾选「在此设备上记住我」后，管理密钥通过验证再以 AES-GCM 和不可导出的 CryptoKey 存入 IndexedDB，不设置固定期限。同源、同存储分区、同管理 API 基址的两个插件可复用。未勾选只保留本标签会话，替换此前长期记录。退出、忘记凭据、确认管理密钥无效或清除站点数据后需重登；上游 401、429、网络或服务故障不清除。
+
+仅在可信设备的 HTTPS 或 localhost 上长期记住。浏览器存储或加密受限时提示仅临时使用，浏览器也可能清理站点数据。无法防御同源恶意脚本或已被控制的浏览器。
 
 ### v0.10.4 - 2026-10-29
 
@@ -207,6 +217,9 @@ plugins:
       sso_region: eu-west-1
       api_region: us-east-1
       static_models: []
+      quota_triggers:
+        - {id: example-am, provider: codex, auth_index: example-account, model: example-model, time: "08:00", timezone: Asia/Shanghai, enabled: false}
+        - {id: example-pm, provider: codex, auth_index: example-account, model: example-model, time: "18:00", timezone: Asia/Shanghai, enabled: false}
 ```
 
 Replace:
@@ -342,19 +355,22 @@ integration/            Network-isolated CPA integration suite
 
 ## Build
 
-Docker Desktop or a Linux Docker engine is required. The build target is
-Linux amd64 with glibc, matching the CPA Debian image.
+先构建并同步嵌入页面，再构建对应 Linux glibc 插件。下面从仓库根目录执行，ARM64 目标可换用 `--platform linux/arm64`。
 
-```bash
-git clone https://github.com/ViceEye/cpa-provider-nexus.git
-cd cpa-provider-nexus
-docker build --output type=local,dest=dist .
+```powershell
+Set-Location internal/provider/console-ui
+npm ci
+npm test
+npm run build
+Copy-Item -LiteralPath dist/index.html -Destination ../console/index.html -Force
+Set-Location ../../..
+docker build --platform linux/amd64 --output type=local,dest=dist .
 ```
 
 The artifact is written to:
 
 ```text
-dist/linux/amd64/cpa-provider-nexus-v0.9.5.so
+dist/linux/amd64/cpa-provider-nexus-v0.11.0.so
 ```
 
 ## Install
@@ -364,11 +380,11 @@ subdirectory. Copy the versioned library using either layout:
 
 ```bash
 # Flat layout, such as the default /CLIProxyAPI/plugins mount:
-cp dist/linux/amd64/cpa-provider-nexus-v0.9.5.so plugins/
+cp dist/linux/amd64/cpa-provider-nexus-v0.11.0.so plugins/
 
 # Or platform-specific layout:
 mkdir -p plugins/linux/amd64
-cp dist/linux/amd64/cpa-provider-nexus-v0.9.5.so plugins/linux/amd64/
+cp dist/linux/amd64/cpa-provider-nexus-v0.11.0.so plugins/linux/amd64/
 ```
 
 Enable the plugin in `config.yaml`:
@@ -453,6 +469,26 @@ gateway or integration fixture. `runtime_base_url`, `desktop_refresh_url`, and
 `oidc_refresh_url` have the same override purpose.
 
 ## Quota management
+
+| 来源 | 主动刷新方式 |
+| --- | --- |
+| 标准 CPA 插件、声明式 `quota_probe` | 根据 `/v0/management/quota/providers` 和凭证能力标记，优先按 `auth_index` 调用 `POST /v0/management/quota/fetch`。解析订阅、摘要、分组窗口及服务端时间偏移。 |
+| Codex、Antigravity | 通过 CPA 管理桥查询用量与重置信息、订阅及额度分组。Antigravity 需要项目 ID。 |
+| Claude、Kimi、xAI / Grok | OAuth 用量与套餐、Coding 用量、账单窗口。xAI 只查账单，不发付费模型探测。 |
+| Nexus | Kiro 信用额度、Cline 余额及最近推理观测、WorkBuddy 套餐。按宿主凭证索引与真实子类型分派，不靠文件名。 |
+| 无查询接口 | 有被动信号时展示最近观测，无数据时明确标明。不会猜测第三方私有接口。 |
+
+仅在标准接口缺失且存在专用适配器时回退，不因鉴权失败或限流换接口。普通刷新不触发模型唤醒。Nexus 专用请求使用 `POST /v0/management/plugins/cpa-provider-nexus/quotaRequest`，请求 `{"auth_index":"示例索引"}` 时只查询该凭证，需要 `host.auth.get_runtime` 和 `host.auth.get`。空请求或 `{}` 保留全量行为。旧 `GET .../quota` 在部分宿主上由通用插件路由接管，应优先使用 POST。
+
+### 唤醒与回滚
+
+`quota_triggers` 沿用单计划数组。示例均已禁用，请使用实际 OAuth 凭证索引和账户支持的模型。仅 Codex、Antigravity、Claude 支持唤醒。启用后按时区的本地日期每天执行，错过的启动前计划不补发；夏令时不存在的时间跳过，重复小时只执行一次。同账户串行，手动执行遇忙拒绝。立即执行会产生真实请求，需要确认。
+
+保存及手动执行前检查 CPA 模型目录。后台检查索引、提供方、停用状态和模型格式；有 `allowed_models` 时还须命中该列表。当前宿主未提供后台逐凭证模型目录回调，未附授权清单时无法提前判断刚下架的模型。保存前比较旧配置、写入后回读；跨设备没有宿主原子版本锁，避免同时编辑。
+
+升级前备份当前插件与配置。回退前保留最新 `quota_triggers`，核对 ID、启停状态和模型；旧控制台不支持同账户多条计划的完整编辑，先处理新增计划再切换。切勿同时加载两个版本或自动恢复旧的已暂停计划。
+
+### Legacy Kiro endpoint
 
 The plugin exposes an authenticated Management API endpoint. It calls Kiro's
 HTTP GET `getUsageLimits` endpoint with `origin=AI_EDITOR` and

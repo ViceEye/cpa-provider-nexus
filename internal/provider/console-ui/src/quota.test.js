@@ -1,0 +1,162 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  identify,
+  observed,
+  standardQuota,
+  nativeQuota,
+  quotaScheduler,
+  resolveQuota,
+  identity,
+} from './quota.js';
+import { expandPlans, fingerprint, persistPlans } from './plans.js';
+
+test('registered and declarative providers are discoverable independently of filenames', async () => {
+  const f = { name: 'codex-abc.json', provider: 'fixture', auth_index: '1' };
+  for (const capability of [
+    identify({ ...f, quota_probe: {} }),
+    identify(f, null, [{ supported_providers: ['fixture'] }]),
+  ]) {
+    assert.equal(capability.provider, 'fixture');
+    const payload = {
+      summary: [{ label: '存量', value: 0 }],
+      groups: [{ display_name: 'A', buckets: [{ remaining_fraction: 0 }, {}] }],
+    };
+    const { data } = await resolveQuota(capability, { standard: async () => payload });
+    assert.equal(data.metrics[0].value, 0);
+    assert.equal(data.windows[0].remaining, 0);
+    assert.equal(data.windows[1].remaining, null);
+    assert.equal(data.windows[1].reset, null);
+  }
+  assert.equal(identify(f).canRefresh, false);
+  assert.equal(identify({ ...f, provider: 'nexus' }, { kind: 'workbuddy' }).provider, 'workbuddy');
+  assert.equal(observed({ quota: { signals: { left: 0 } } })[0].value, '0');
+  assert.throws(() => standardQuota({}));
+});
+test('fallback is restricted to missing capabilities, never a login or rate error', async () => {
+  const file = identify({ provider: 'codex', auth_index: 'x', supports_quota: true });
+  for (const status of [401, 403, 429, 502, undefined]) {
+    await assert.rejects(
+      resolveQuota(file, {
+        standard: async () => {
+          throw Object.assign(Error('failed'), { status });
+        },
+        codex: () => assert.fail(),
+      }),
+      /failed/,
+    );
+  }
+  assert.equal(
+    (
+      await resolveQuota(file, {
+        standard: async () => {
+          throw Object.assign(Error(), { status: 501 });
+        },
+        codex: () => 1,
+      })
+    ).data,
+    1,
+  );
+});
+test('native adapters query only account data and preserve zero remaining', async () => {
+  for (const [provider, body] of [
+    ['claude', { five_hour: { utilization: 100 } }],
+    ['kimi', { limits: [{ detail: { remaining: 0, limit: 20 } }] }],
+    ['xai', { config: { monthlyLimit: { val: 50 }, used: 50 } }],
+  ]) {
+    const data = await nativeQuota({ provider, auth_index: 'a' }, async (request) => {
+      assert.equal(request.authIndex, 'a');
+      assert.equal(request.method, 'GET');
+      assert.doesNotMatch(request.url, /completions|messages/);
+      return { statusCode: 200, body };
+    });
+    assert.equal(data.windows[0].remaining, 0);
+  }
+});
+test('batch caps concurrency, merges requests, preserves stale data and separates sessions', async () => {
+  const files = Array.from({ length: 10 }, (_, i) => ({
+    id: i,
+    canRefresh: true,
+    disabled: i === 9,
+  }));
+  const events = {},
+    controller = new AbortController();
+  let calls = 0,
+    active = 0,
+    peak = 0,
+    fail = false;
+  const fetch = async (file) => {
+    calls++;
+    peak = Math.max(peak, ++active);
+    await new Promise((r) => setImmediate(r));
+    active--;
+    if (fail || file.id === 7) throw Error('test');
+    return { data: file.id };
+  };
+  const scheduler = quotaScheduler(fetch, (id, value) => (events[id] = value), controller.signal);
+  const batch = scheduler.batch([...files, files[0]], () => {});
+  await scheduler.refresh(files[0], true);
+  assert.deepEqual(await batch, { total: 10, pending: 0, success: 8, skipped: 1, failed: 1 });
+  assert.equal(peak, 4);
+  assert.equal(calls, 9);
+  await scheduler.refresh(files[0]);
+  assert.equal(calls, 9);
+  fail = true;
+  await scheduler.refresh(files[0], true);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(events[identity(files[0])].data, 0);
+  assert.equal(events[identity(files[0])].error, 'test');
+  controller.abort();
+  assert.equal(await scheduler.refresh(files[1]), 'skipped');
+  assert.equal(
+    await quotaScheduler(fetch, () => {}, new AbortController().signal).refresh(files[1]),
+    'failed',
+  );
+});
+test('multiple daily plans remain independent and protect against stale saves', async () => {
+  const item = {
+    provider: 'codex',
+    auth_index: 'one',
+    model: 'A',
+    time: '08:00',
+    timezone: 'UTC',
+    enabled: true,
+  };
+  const plans = expandPlans([], item, [
+    { time: '13:00', model: 'A' },
+    { time: '18:00', model: 'B' },
+    { time: '23:00', model: 'A' },
+  ]);
+  assert.equal(new Set(plans.map((s) => s.id)).size, 4);
+  assert.throws(() => expandPlans(plans, item, []));
+  const next = expandPlans(plans, { ...item, time: '09:00' }, [], plans[0].id);
+  assert.equal(next[0].id, plans[1].id);
+  await assert.rejects(
+    persistPlans(
+      async () => next,
+      () => assert.fail(),
+      fingerprint(plans),
+      next,
+    ),
+    /其他页面/,
+  );
+  await assert.rejects(
+    persistPlans(
+      async () => plans,
+      async () => {},
+      fingerprint(plans),
+      next,
+    ),
+    /回读/,
+  );
+  let stored = plans;
+  await persistPlans(
+    async () => stored,
+    async (value) => {
+      stored = value;
+    },
+    fingerprint(plans),
+    next,
+  );
+  assert.equal(fingerprint(stored), fingerprint(next));
+});

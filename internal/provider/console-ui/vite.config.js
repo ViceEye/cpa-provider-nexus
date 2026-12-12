@@ -18,7 +18,7 @@ const flashFixPlugin = {
   name: 'flash-fix',
   enforce: 'pre',
   transformIndexHtml(html) {
-    return html.replace(/^/, FLASH_FIX);
+    return html.replace('</head>', FLASH_FIX.replace("m[p]||'white'", "m[p]||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'white')") + '</head>');
   },
 };
 

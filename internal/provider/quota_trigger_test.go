@@ -105,6 +105,8 @@ func TestExecuteQuotaTriggerClaudeFailsClosed(t *testing.T) {
 	}{
 		{"disabled runtime", "auth-claude", validAuth, strings.Replace(validRuntime, "false", "true", 1), false},
 		{"disabled file", "auth-claude", `{"type":"claude","access_token":"fixture-access","disabled":true}`, validRuntime, false},
+		{"no models authorized", "auth-claude", `{"type":"claude","access_token":"fixture-access","allowed_models":[]}`, validRuntime, false},
+		{"different model authorized", "auth-claude", `{"type":"claude","access_token":"fixture-access","allowed_models":["different"]}`, validRuntime, false},
 		{"wrong auth index", "other-auth", validAuth, validRuntime, false},
 		{"wrong runtime index", "auth-claude", validAuth, strings.Replace(validRuntime, "auth-claude", "other-auth", 1), false},
 		{"wrong runtime provider", "auth-claude", validAuth, strings.Replace(validRuntime, `"claude"`, `"codex"`, 1), false},
@@ -216,7 +218,7 @@ func TestExecuteQuotaTriggerCodexUsesSelectedCredential(t *testing.T) {
 			result, _ := json.Marshal(hostAuthGetResponse{AuthIndex: "auth-1", Name: "codex.json", JSON: storage})
 			return result, nil
 		case "host.auth.get_runtime":
-			return json.RawMessage(`{"auth":{"disabled":false}}`), nil
+			return json.RawMessage(`{"auth":{"auth_index":"auth-1","provider":"codex","disabled":false}}`), nil
 		default:
 			t.Fatalf("unexpected host callback %q", method)
 			return nil, nil
@@ -259,7 +261,7 @@ func TestExecuteQuotaTriggerAntigravityUsesProjectAndModel(t *testing.T) {
 			result, _ := json.Marshal(hostAuthGetResponse{AuthIndex: "auth-1", Name: "antigravity.json", JSON: storage})
 			return result, nil
 		case "host.auth.get_runtime":
-			return json.RawMessage(`{"auth":{"disabled":false}}`), nil
+			return json.RawMessage(`{"auth":{"auth_index":"auth-1","provider":"antigravity","disabled":false}}`), nil
 		default:
 			t.Fatalf("unexpected host callback %q", method)
 			return nil, nil

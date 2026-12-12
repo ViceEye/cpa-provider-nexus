@@ -189,7 +189,17 @@ func handleManagement(raw []byte) ([]byte, error) {
 			Body:       mustJSON(map[string]any{"error": "method_not_allowed"}),
 		})
 	}
-	accounts, errQuota := loadKiroQuotas(req.HostCallbackID)
+	var selected string
+	if refreshRequest && len(req.Body) > 0 {
+		// Only an empty object or an absent body is a legacy full refresh.
+		var selection map[string]string
+		if json.Unmarshal(req.Body, &selection) != nil || selection == nil || len(selection) > 1 ||
+			(len(selection) == 1 && strings.TrimSpace(selection["auth_index"]) == "") {
+			return managementJSON(http.StatusBadRequest, map[string]any{"error": "invalid selection"}), nil
+		}
+		selected = strings.TrimSpace(selection["auth_index"])
+	}
+	accounts, errQuota := loadSelectedQuotas(req.HostCallbackID, selected)
 	if errQuota != nil {
 		return okEnvelope(managementResponse{
 			StatusCode: http.StatusBadGateway,
@@ -226,7 +236,42 @@ func handleCredentialRecords() ([]byte, error) {
 			"type": entry.Type, "provider": entry.Provider, "label": entry.Label,
 			"disabled": entry.Disabled,
 		}
-		if authID := credentialAuthID(entry); authID != "" {
+		isNexus := entry.Provider == providerID || entry.Type == providerID || entry.Provider == cline.TypeMarker || entry.Provider == workbuddy.TypeMarker
+		var auth hostAuthGetResponse
+		if isNexus || entry.Provider == "antigravity" {
+			auth, _ = quotaCredential(entry.AuthIndex)
+			kind := credentialTypeMarker(auth.JSON)
+			if kind == providerID {
+				kind = "kiro"
+			}
+			switch kind {
+			case "kiro", "cline", "workbuddy":
+				record["kind"] = kind
+			case "antigravity":
+				var project struct {
+					ID        string `json:"project_id"`
+					Installed struct {
+						ID string `json:"project_id"`
+					} `json:"installed"`
+					Web struct {
+						ID string `json:"project_id"`
+					} `json:"web"`
+				}
+				if json.Unmarshal(auth.JSON, &project) == nil {
+					for _, id := range []string{project.ID, project.Installed.ID, project.Web.ID} {
+						if id != "" {
+							record["project_id"] = id
+							break
+						}
+					}
+				}
+			}
+		}
+		if !isNexus {
+			records = append(records, record)
+			continue
+		}
+		if authID := credentialAuthID(auth); authID != "" {
 			if snap, ok := statFor(authID); ok {
 				record["success"] = snap.Success
 				record["failed"] = snap.Failure
@@ -248,16 +293,8 @@ func handleCredentialRecords() ([]byte, error) {
 
 // credentialAuthID resolves the stable provider auth_id for a listed credential so
 // in-memory request stats can be matched to it.
-func credentialAuthID(entry hostAuthFileEntry) string {
-	if entry.AuthIndex == "" {
-		return ""
-	}
-	result, err := callHostCall("host.auth.get", map[string]any{"auth_index": entry.AuthIndex})
-	if err != nil {
-		return ""
-	}
-	var auth hostAuthGetResponse
-	if json.Unmarshal(result, &auth) != nil {
+func credentialAuthID(auth hostAuthGetResponse) string {
+	if auth.AuthIndex == "" {
 		return ""
 	}
 	if credentialTypeMarker(auth.JSON) == cline.TypeMarker {
@@ -305,13 +342,28 @@ func normalizeManagementPath(value string) string {
 }
 
 func loadKiroQuotas(callbackID string) ([]quotaAccount, error) {
-	result, errList := callHostCall("host.auth.list", map[string]any{})
-	if errList != nil {
-		return nil, fmt.Errorf("list Kiro auths: %w", errList)
-	}
+	return loadSelectedQuotas(callbackID, "")
+}
+
+func loadSelectedQuotas(callbackID, selected string) ([]quotaAccount, error) {
 	var list hostAuthListResponse
-	if errUnmarshal := json.Unmarshal(result, &list); errUnmarshal != nil {
-		return nil, fmt.Errorf("decode Kiro auth list: %w", errUnmarshal)
+	if selected != "" {
+		result, err := callHostCall("host.auth.get_runtime", map[string]any{"auth_index": selected})
+		var runtime struct {
+			Auth hostAuthFileEntry `json:"auth"`
+		}
+		if err != nil || json.Unmarshal(result, &runtime) != nil || runtime.Auth.AuthIndex != selected {
+			return nil, fmt.Errorf("quota credential unavailable or mismatched")
+		}
+		list.Files = []hostAuthFileEntry{runtime.Auth}
+	} else {
+		result, errList := callHostCall("host.auth.list", map[string]any{})
+		if errList != nil {
+			return nil, fmt.Errorf("list Kiro auths: %w", errList)
+		}
+		if errUnmarshal := json.Unmarshal(result, &list); errUnmarshal != nil {
+			return nil, fmt.Errorf("decode Kiro auth list: %w", errUnmarshal)
+		}
 	}
 	accounts := make([]quotaAccount, 0)
 	for _, entry := range list.Files {
@@ -329,7 +381,14 @@ func loadKiroQuotas(callbackID string) ([]quotaAccount, error) {
 		}
 		// Cline credentials multiplex through this plugin — route their quota
 		// to the cline protocol layer.
-		if storageJSON, typeMarker := credentialStorageJSONByIndex(callbackID, entry.AuthIndex); typeMarker == cline.TypeMarker {
+		auth, errRead := quotaCredential(entry.AuthIndex)
+		if errRead != nil {
+			account.Error = errRead.Error()
+			accounts = append(accounts, account)
+			continue
+		}
+		storageJSON, typeMarker := string(auth.JSON), credentialTypeMarker(auth.JSON)
+		if typeMarker == cline.TypeMarker {
 			raw := mustJSON(map[string]any{
 				"Body":           mustJSON(map[string]any{"StorageJSON": []byte(storageJSON), "auth_index": entry.AuthIndex, "host_callback_id": callbackID}),
 				"HostCallbackID": callbackID,
@@ -354,7 +413,7 @@ func loadKiroQuotas(callbackID string) ([]quotaAccount, error) {
 			accounts = append(accounts, account)
 			continue
 		}
-		if storageJSON, typeMarker := credentialStorageJSONByIndex(callbackID, entry.AuthIndex); typeMarker == workbuddy.TypeMarker {
+		if typeMarker == workbuddy.TypeMarker {
 			raw := mustJSON(map[string]any{
 				"Body":           mustJSON(map[string]any{"StorageJSON": []byte(storageJSON), "name": entry.Name, "auth_index": entry.AuthIndex, "host_callback_id": callbackID}),
 				"HostCallbackID": callbackID,
@@ -378,7 +437,7 @@ func loadKiroQuotas(callbackID string) ([]quotaAccount, error) {
 			accounts = append(accounts, account)
 			continue
 		}
-		if errLoad := loadKiroQuotaAccount(&account, callbackID); errLoad != nil {
+		if errLoad := queryKiroQuota(&account, callbackID, auth); errLoad != nil {
 			account.Error = errLoad.Error()
 		} else {
 			account.Status = "ok"
@@ -401,13 +460,16 @@ func clineModelQuotas(storageJSON string) map[string]clineModelSnapshot {
 }
 
 func loadKiroQuotaAccount(account *quotaAccount, callbackID string) error {
-	result, errGet := callHostCall("host.auth.get", map[string]any{"auth_index": account.AuthIndex})
-	if errGet != nil {
-		return fmt.Errorf("read auth: %w", errGet)
+	auth, err := quotaCredential(account.AuthIndex)
+	if err != nil {
+		return err
 	}
-	var auth hostAuthGetResponse
-	if errUnmarshal := json.Unmarshal(result, &auth); errUnmarshal != nil {
-		return fmt.Errorf("decode auth: %w", errUnmarshal)
+	return queryKiroQuota(account, callbackID, auth)
+}
+
+func queryKiroQuota(account *quotaAccount, callbackID string, auth hostAuthGetResponse) error {
+	if auth.AuthIndex != account.AuthIndex || credentialTypeMarker(auth.JSON) != providerID {
+		return fmt.Errorf("quota credential mismatch")
 	}
 	cred, errCredential := decodeCredential(auth.JSON)
 	if errCredential != nil {
@@ -545,18 +607,16 @@ func unixFloatTime(value float64) string {
 	return time.Unix(seconds, nanos).UTC().Format(time.RFC3339)
 }
 
-// credentialStorageJSONByIndex fetches the raw auth-file JSON for an
-// auth_index and returns it together with the credential type marker.
-func credentialStorageJSONByIndex(callbackID, authIndex string) (string, string) {
+func quotaCredential(authIndex string) (hostAuthGetResponse, error) {
+	if authIndex == "" {
+		return hostAuthGetResponse{}, fmt.Errorf("missing quota credential index")
+	}
 	result, err := callHostCall("host.auth.get", map[string]any{"auth_index": authIndex})
-	if err != nil {
-		return "", ""
-	}
 	var auth hostAuthGetResponse
-	if err := json.Unmarshal(result, &auth); err != nil {
-		return "", ""
+	if err != nil || json.Unmarshal(result, &auth) != nil || auth.AuthIndex != authIndex {
+		return hostAuthGetResponse{}, fmt.Errorf("quota credential unavailable or mismatched")
 	}
-	return string(auth.JSON), credentialTypeMarker(auth.JSON)
+	return auth, nil
 }
 
 // parseClineUsageEnvelope unwraps the cline.Usage management envelope into

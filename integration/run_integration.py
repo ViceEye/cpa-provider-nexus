@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import urllib.error
@@ -39,11 +40,12 @@ def request_json(path: str, payload: dict[str, Any] | None = None, *, mock: bool
     return json.loads(request(path, payload, mock=mock))
 
 
-def management_json(path: str) -> dict[str, Any]:
+def management_json(path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
     req = urllib.request.Request(
         CPA + path,
-        headers={"Authorization": f"Bearer {MANAGEMENT_KEY}"},
-        method="GET",
+        headers={"Authorization": f"Bearer {MANAGEMENT_KEY}", "Content-Type": "application/json"},
+        method="GET" if payload is None else "POST",
+        data=None if payload is None else json.dumps(payload).encode(),
     )
     try:
         with urllib.request.urlopen(req, timeout=20) as response:
@@ -167,13 +169,21 @@ def main() -> None:
     }
     assert required <= model_ids, model_ids
 
-    quota = management_json("/v0/management/plugins/cpa-provider-nexus/quota")
+    # /plugins/:id/quota is reserved for CPA's standard single-credential contract.
+    quota_path = "/v0/management/plugins/cpa-provider-nexus/quotaRequest"
+    quota = management_json(quota_path, {})
     assert quota["provider"] == "nexus", quota
     assert len(quota["accounts"]) >= 2, quota
     assert {"Kiro Fake Account A", "Kiro Fake Account B"} <= {
         account["label"] for account in quota["accounts"]
     }, quota
     for account in quota["accounts"]:
+        single = management_json(quota_path, {"auth_index": account["auth_index"]})
+        assert [item["auth_index"] for item in single["accounts"]] == [account["auth_index"]]
+        selected = single["accounts"][0]
+        assert selected["status"] == "ok"
+        assert selected["subscription"] == account["subscription"]
+        assert selected["usage"] == account["usage"]
         assert account["status"] == "ok", account
         assert account["subscription"] == "KIRO FIXTURE", account
         assert account["usage"], account
@@ -222,9 +232,10 @@ def main() -> None:
     assert "mock " in failover_stream and "success" in failover_stream, failover_stream
     assert_two_account_failover(stats())
 
-    login = management_json("/v0/management/kiro-auth-url")
+    oauth = "/v0/management/plugins/cpa-provider-nexus/console/oauth"
+    login = management_json(oauth + "/start", {})
     assert login["status"] == "ok" and login["state"], login
-    login_url = urllib.parse.urlparse(login["url"])
+    login_url = urllib.parse.urlparse(html.unescape(login["url"]))
     login_query = urllib.parse.parse_qs(login_url.query)
     assert login_url.netloc == "app.kiro.dev" and login_url.path == "/signin", login
     assert login_query["redirect_uri"] == ["http://localhost:3128"], login_query
@@ -233,12 +244,12 @@ def main() -> None:
     status: dict[str, Any] = {"status": "wait"}
     for _ in range(10):
         status = management_json(
-            "/v0/management/get-auth-status?" + urllib.parse.urlencode({"state": login["state"]})
+            oauth + "/status?" + urllib.parse.urlencode({"state": login["state"]})
         )
-        if status["status"] != "wait":
+        if status["status"] not in ("wait", "pending"):
             break
         time.sleep(0.2)
-    assert status["status"] == "ok", status
+    assert status["status"] == "success", status
 
     print("PASS: Kiro provider OpenAI and authenticated OAuth boundary integration suite")
 

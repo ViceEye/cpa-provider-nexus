@@ -91,12 +91,22 @@ func applyConfig(raw []byte) {
 		return
 	}
 	config := loadedConfig()
-	if json.Unmarshal(encoded, &config) == nil {
-		config.ImportMode = normalizeMode(config.ImportMode)
-		config.LoginMode = normalizeLoginMode(config.LoginMode)
-		configValue.Store(config)
-		configureQuotaTriggerSchedules(config.QuotaTriggers)
+	// CPA sends the complete plugin config, even after a PATCH. Never reuse
+	// backing arrays from the published snapshot or inherit a deleted plan.
+	config.QuotaTriggers = nil
+	config.StaticModels = append([]string(nil), config.StaticModels...)
+	if json.Unmarshal(encoded, &config) != nil {
+		configureQuotaTriggerSchedules(nil)
+		return
 	}
+	config.ImportMode = normalizeMode(config.ImportMode)
+	config.LoginMode = normalizeLoginMode(config.LoginMode)
+	configValue.Store(config)
+	if enabled, present := entry["enabled"]; present && enabled != true {
+		configureQuotaTriggerSchedules(nil)
+		return
+	}
+	configureQuotaTriggerSchedules(config.QuotaTriggers)
 }
 
 func registration(raw []byte) ([]byte, error) {

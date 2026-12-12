@@ -1,6 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
+import { AccountActions, Access } from './Access.jsx';
+import { managedFetch } from './auth.js';
+import { identify, identity, observed, quotaScheduler, resolveQuota, nativeQuota } from './quota.js';
+import { expandPlans, fingerprint, persistPlans } from './plans.js';
+import { LayoutGrid, List, MoreHorizontal, Plus, Copy, Pencil, X, RefreshCw, Clock, Download, Trash2, Boxes } from 'lucide-react';
 import antigravityIcon from './assets/antigravity.svg';
 import claudeIcon from './assets/claude.svg';
 import clineIcon from './assets/cline.svg';
@@ -31,7 +36,7 @@ const ICONS = {
   kimi: kimiIcon,
   qwen: qwenIcon,
   vertex: vertexIcon,
-  kiro: 'https://kiro.dev/favicon.ico',
+  kiro: nexusIcon,
 };
 
 const TYPE_COLORS = {
@@ -57,20 +62,6 @@ const iconFor = (key) => ICONS[key] || null;
 const typeLabel = (key) => (key ? key.charAt(0).toUpperCase() + key.slice(1) : 'Unknown');
 const esc = (v) => String(v ?? '');
 
-function ModelClusterIcon({ size = 14 }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <rect x="3" y="5" width="6" height="6" rx="1.5" />
-      <rect x="15" y="5" width="6" height="6" rx="1.5" />
-      <rect x="9" y="13" width="6" height="6" rx="1.5" />
-      <path d="M9 8h6" />
-      <path d="M12 11v2" />
-      <path d="M7.5 11v2" />
-      <path d="M16.5 11v2" />
-    </svg>
-  );
-}
-
 function OAuthLoginIcon({ size = 22 }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -95,28 +86,6 @@ function BackIcon({ size = 16 }) {
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M19 12H5" />
       <path d="m12 19-7-7 7-7" />
-    </svg>
-  );
-}
-
-function DownloadIcon({ size = 15 }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M12 15V3" />
-      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-      <path d="m7 10 5 5 5-5" />
-    </svg>
-  );
-}
-
-function TrashIcon({ size = 15 }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M3 6h18" />
-      <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
-      <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
-      <line x1="10" x2="10" y1="11" y2="17" />
-      <line x1="14" x2="14" y1="11" y2="17" />
     </svg>
   );
 }
@@ -162,16 +131,15 @@ function syncCPATheme() {
 
 async function request(path, key, options = {}) {
   const base = options.base ?? API;
-  const response = await fetch(base + path, {
+  const response = await managedFetch(base + path, {
     ...options,
     headers: {
-      Authorization: `Bearer ${key}`,
       'Content-Type': 'application/json',
       ...(options.headers || {}),
     },
-  });
+  }, key);
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw Error(data.message || data.error || `HTTP ${response.status}`);
+  if (!response.ok) throw Object.assign(Error(data.message || data.error || `HTTP ${response.status}`), { status: response.status });
   return data;
 }
 
@@ -181,9 +149,9 @@ async function fetchAuthFileModels(name, key) {
 }
 
 async function downloadAuthFile(name, key) {
-  const response = await fetch(
+  const response = await managedFetch(
     `${MGMT}/auth-files/download?name=${encodeURIComponent(name)}`,
-    { headers: { Authorization: `Bearer ${key}` } }
+    {}, key
   );
   if (!response.ok) throw Error(`HTTP ${response.status}`);
   const blob = await response.blob();
@@ -193,15 +161,6 @@ async function downloadAuthFile(name, key) {
   anchor.download = name;
   anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 0);
-}
-
-async function downloadAuthFileText(name, key) {
-  const response = await fetch(
-    `${MGMT}/auth-files/download?name=${encodeURIComponent(name)}`,
-    { headers: { Authorization: `Bearer ${key}` } }
-  );
-  if (!response.ok) throw Error(`HTTP ${response.status}`);
-  return response.text();
 }
 
 // Some management-panel paths HTML-escape query separators. OAuth URLs must
@@ -282,6 +241,7 @@ function codexRequestHeader(file) {
 }
 
 const asNum = (v) => {
+  if (v == null || v === '') return null;
   const n = Number(v);
   return Number.isFinite(n) ? n : null;
 };
@@ -445,19 +405,7 @@ async function resolveAntigravityProjectId(mgmtKey, file) {
   );
   if (attributesProject) return attributesProject;
 
-  try {
-    const text = await downloadAuthFileText(file.name, mgmtKey);
-    const parsed = JSON.parse(text);
-    const topLevel = normalizeAntigravityProjectId(parsed?.project_id || parsed?.projectId);
-    if (topLevel) return topLevel;
-    const installed = parsed?.installed && typeof parsed.installed === 'object' ? parsed.installed : null;
-    const installedProject = normalizeAntigravityProjectId(installed?.project_id || installed?.projectId);
-    if (installedProject) return installedProject;
-    const web = parsed?.web && typeof parsed.web === 'object' ? parsed.web : null;
-    return normalizeAntigravityProjectId(web?.project_id || web?.projectId);
-  } catch {
-    return '';
-  }
+  return '';
 }
 
 function parseAntigravityPayload(value) {
@@ -606,6 +554,7 @@ async function fetchAntigravityQuota(mgmtKey, file) {
     });
     if (result.statusCode < 200 || result.statusCode >= 300) {
       lastStatus = result.statusCode;
+      if ([401,403,429].includes(lastStatus)) throw Error(`上游 HTTP ${lastStatus}`);
       lastError = result.body?.error?.message || result.body?.message || `HTTP ${result.statusCode}`;
       continue;
     }
@@ -1103,20 +1052,6 @@ function AntigravityQuotaSection({ quota }) {
   );
 }
 
-function AntigravityQuotaPlaceholder({ loading, error, hasAuthIndex, onRefresh }) {
-  return (
-    <div className="antigravityQuotaSection">
-      {error ? (
-        <div className="quotaError">额度获取失败：{error}</div>
-      ) : (
-        <button className="quotaMessage quotaMessageAction" onClick={onRefresh} disabled={!hasAuthIndex || loading}>
-          {loading ? '刷新中…' : hasAuthIndex ? '点击此处刷新额度' : '该凭证缺少运行时 auth_index'}
-        </button>
-      )}
-    </div>
-  );
-}
-
 function formatDate(iso) {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return esc(iso);
@@ -1160,35 +1095,33 @@ function hasAuthFileStatusWarning(file) {
   return Boolean(message) && !HEALTHY_AUTH_FILE_STATUS_MESSAGES.has(message.toLowerCase());
 }
 
-// Detect provider from a CPA auth-file id (e.g. "codex-...", "kiro-...").
-function providerFromId(id) {
-  const m = String(id || '').match(/^([a-z]+)-/i);
-  return normalizeKey(m ? m[1] : '');
-}
-
 // normalizeAuthFiles maps CPA /auth-files records to the card shape and
 // dedupes credentials that point at the same underlying file. Exact repeats
 // of the same path + auth_index are one CPA registration viewed twice and are
 // silently collapsed; different registrations still keep the warning.
-function normalizeAuthFiles(files) {
+function normalizeAuthFiles(files, details=[], providers=[]) {
+  const records=new Map(details.filter(d=>d.auth_index).map(d=>[d.auth_index,d]));
   const byKey = new Map();
   for (const f of files) {
     const rawId = f.id || f.name || '';
-    const provider = providerFromId(rawId) || normalizeKey(f.account_type);
-    const dedupKey = `${provider}::${rawId.replace(/\.json$/i, '')}`;
+    const extra=records.get(f.auth_index);
+    const capability=identify(f,extra,providers);
+    const {provider}=capability;
+    const dedupKey = JSON.stringify([provider,rawId,f.auth_index]);
     const mapped = {
-      name: rawId,
+      ...capability,
+      name: f.name || rawId,
       id: rawId,
       auth_index: f.auth_index || '',
       path: f.path || f.source || '',
       provider,
       type: provider,
-      project_id: f.project_id || f.projectId || '',
-      projectId: f.projectId || f.project_id || '',
-      metadata: f.metadata || null,
-      attributes: f.attributes || null,
-      label: f.label || f.account || f.email || rawId,
-      email: f.email || f.account || '',
+      project_id: f.project_id || f.projectId || f.metadata?.project_id || f.attributes?.project_id || f.attributes?.gemini_virtual_project || extra?.project_id || '',
+      user_id:f.user_id || f.sub || f.metadata?.user_id || f.attributes?.user_id,
+      quota:f.quota,
+      account_type: f.account_type,
+      label: f.label || f.email || rawId,
+      email: f.email || (f.account_type==='api_key' ? '' : f.account) || '',
       disabled: !!f.disabled,
       status: f.status || '',
       status_message: f.status_message ?? f.statusMessage ?? '',
@@ -1197,8 +1130,8 @@ function normalizeAuthFiles(files) {
       success: Number(f.success) || 0,
       failed: Number(f.failed) || 0,
       recent_requests: Array.isArray(f.recent_requests) ? f.recent_requests : null,
-      model_quotas: f.model_quotas || null,
-      id_token: f.id_token || null,
+      model_quotas: extra?.model_quotas || f.model_quotas || null,
+      id_token: {chatgpt_account_id:codexAccountId(f),chatgpt_subscription_active_until:f.id_token?.chatgpt_subscription_active_until},
       size: Number(f.size) || 0,
       modified: f.modified ?? f.modtime ?? f.updated_at ?? f.last_refresh ?? '',
       priority: Number.isSafeInteger(Number(f.priority)) ? Number(f.priority) : undefined,
@@ -1248,7 +1181,19 @@ function resetLabel(epochSec) {
   return formatDate(new Date(epochSec * 1000).toISOString());
 }
 
-function Card({ file, mgmtKey, onChanged, refreshAll, onOpenQuotaTrigger }) {
+function GenericQuota({data}) {
+  return <div className="quotaBox">
+    {data.plan && <strong>{data.plan}</strong>}
+    {data.metrics?.map((m,i)=><div className="nx-split" key={i}><span>{m.label}</span><b>{String(m.value)} {m.unit}</b></div>)}
+    {data.windows?.map((w,i)=><div className="quotaItem" key={i}>
+      <div className="nx-split"><span>{w.label}</span><b>{w.remaining==null?'未知':`剩余 ${Number(w.remaining.toFixed(2))}%`}</b></div>
+      {w.remaining!=null && <div className="quotaBar"><i style={{width:`${w.remaining}%`,background:w.remaining<15?'var(--nx-bad)':'var(--nx-ok)'}}/></div>}
+      {w.reset && <small className="muted">重置于 {formatDate(w.reset)}</small>}
+    </div>)}
+  </div>;
+}
+
+function Card({ file, mgmtKey, onChanged, result, refresh, planCount, onOpenQuotaTrigger }) {
   const providerKey = normalizeKey(file.provider || file.type || 'kiro');
   const color = typeColor(providerKey);
   const label = typeLabel(providerKey);
@@ -1261,27 +1206,18 @@ function Card({ file, mgmtKey, onChanged, refreshAll, onOpenQuotaTrigger }) {
   const statusWarning = hasAuthFileStatusWarning(file);
   const isKiro = providerKey === 'kiro';
   const isCline = providerKey === 'cline';
-  const isWorkBuddy = providerKey === 'workbuddy';
+  const quota = result?.data;
+  const signals = observed(file);
   const isAntigravity = providerKey === 'antigravity';
   const isCodex = providerKey === 'codex';
   const avatarStyle = { backgroundColor: color.bg, color: color.text, ...(color.border ? { border: color.border } : {}) };
 
-  const [quota, setQuota] = useState(null);
-  const [quotaLoading, setQuotaLoading] = useState(false);
-  const [quotaOpen, setQuotaOpen] = useState(false);
   const [relogin, setRelogin] = useState('');
   const [reloginUrl, setReloginUrl] = useState('');
   const [reloginState, setReloginState] = useState('');
   const [reloginCallback, setReloginCallback] = useState('');
   const [reloginVerifyUrl, setReloginVerifyUrl] = useState('');
   const [reloginUserCode, setReloginUserCode] = useState('');
-  const [codexQuota, setCodexQuota] = useState(null);
-  const [codexLoading, setCodexLoading] = useState(false);
-  const [codexError, setCodexError] = useState('');
-  const [antigravityQuota, setAntigravityQuota] = useState(null);
-  const [antigravityLoading, setAntigravityLoading] = useState(false);
-  const [antigravityError, setAntigravityError] = useState('');
-  const [selected, setSelected] = useState(false);
   const [models, setModels] = useState(null);
   const [modelsLoading, setModelsLoading] = useState(false);
   const [statusUpdating, setStatusUpdating] = useState(false);
@@ -1298,72 +1234,17 @@ function Card({ file, mgmtKey, onChanged, refreshAll, onOpenQuotaTrigger }) {
     setReloginUserCode('');
   }, []);
 
-  const refreshCodex = useCallback(async () => {
-    if (!isCodex) return;
-    setCodexLoading(true);
-    setCodexError('');
-    setCodexQuota(null);
-    try {
-      const data = await fetchCodexQuota(mgmtKey, file);
-      setCodexQuota(data);
-    } catch (e) {
-      setCodexError(e.message || '额度获取失败');
-    } finally {
-      setCodexLoading(false);
-    }
-  }, [isCodex, mgmtKey, file]);
-
-  const refreshAntigravity = useCallback(async () => {
-    if (!isAntigravity) return;
-    setAntigravityLoading(true);
-    setAntigravityError('');
-    setAntigravityQuota(null);
-    try {
-      const data = await fetchAntigravityQuota(mgmtKey, file);
-      setAntigravityQuota(data);
-    } catch (e) {
-      setAntigravityError(e.message || '额度获取失败');
-    } finally {
-      setAntigravityLoading(false);
-    }
-  }, [file, isAntigravity, mgmtKey]);
-
-  const refreshQuota = useCallback(async () => {
-    if (!isKiro && !isCline && !isWorkBuddy) return;
-    setQuotaLoading(true);
-    setQuotaOpen(true);
-    try {
-      const data = await request('/quotaRequest', mgmtKey, { method: 'POST' });
-      const match =
-        (data.accounts || []).find(
-          (a) => a.auth_index === file.auth_index || a.name === file.name
-        ) || null;
-      setQuota(
-        match ||
-          {
-            error: isKiro || isWorkBuddy
-              ? '未返回该凭证的额度'
-              : '未返回该凭证的 Cline 免费状态',
-          }
-      );
-    } catch (e) {
-      setQuota({ error: e.message });
-    } finally {
-      setQuotaLoading(false);
-    }
-  }, [mgmtKey, file.auth_index, file.name, isCline, isKiro, isWorkBuddy]);
-
   const showModels = useCallback(async () => {
     setModelsLoading(true);
     setActionError('');
     try {
-      setModels(await fetchAuthFileModels(file.name, mgmtKey));
+      setModels(await fetchAuthFileModels(file.id, mgmtKey));
     } catch (e) {
       setActionError(`模型获取失败：${e.message}`);
     } finally {
       setModelsLoading(false);
     }
-  }, [file.name, mgmtKey]);
+  }, [file.id, mgmtKey]);
 
   const downloadFile = useCallback(async () => {
     setActionError('');
@@ -1408,15 +1289,6 @@ function Card({ file, mgmtKey, onChanged, refreshAll, onOpenQuotaTrigger }) {
       setDeleting(false);
     }
   }, [file.name, mgmtKey, onChanged]);
-
-  // Broadcast quota refresh: bump refreshAll from the toolbar to refresh every
-  // card's quota at once (Kiro/Cline -> management quota, Codex/Antigravity -> live usage).
-  useEffect(() => {
-    if (!refreshAll) return;
-    if ((isKiro || isCline || isWorkBuddy) && file.auth_index) refreshQuota();
-    else if (isAntigravity && file.auth_index) refreshAntigravity();
-    else if (isCodex && file.auth_index) refreshCodex();
-  }, [file.auth_index, isAntigravity, isCline, isCodex, isKiro, isWorkBuddy, refreshAll, refreshAntigravity, refreshCodex, refreshQuota]);
 
   const startRelogin = useCallback(async () => {
     if (!file.auth_index) {
@@ -1485,13 +1357,6 @@ function Card({ file, mgmtKey, onChanged, refreshAll, onOpenQuotaTrigger }) {
   return (
     <article className={`card ${disabled ? 'cardDisabled' : ''}`}>
       <header className="head">
-        <input
-          className="selection"
-          type="checkbox"
-          checked={selected}
-          onChange={(event) => setSelected(event.target.checked)}
-          aria-label="选择认证文件"
-        />
         <div className="avatar" style={avatarStyle}>
           {icon ? <img src={icon} alt="" className="avatarImage" /> : <span className="avatarFallback">{label.slice(0, 1)}</span>}
         </div>
@@ -1553,52 +1418,17 @@ function Card({ file, mgmtKey, onChanged, refreshAll, onOpenQuotaTrigger }) {
         )}
       </div>
 
-      {isKiro || isWorkBuddy ? (
-        quota && !quota.error ? (
-          <QuotaSection account={quota} brandIcon={icon} />
-        ) : (
-          <>
-            <button className="quotaTrigger" onClick={refreshQuota} disabled={quotaLoading}>
-              {quotaLoading ? '刷新中…' : '点击此处刷新额度'}
-            </button>
-            {quotaOpen && !quotaLoading && quota?.error && <QuotaSection account={quota} brandIcon={icon} />}
-          </>
-        )
-      ) : isCline ? (
-        <>
-          {quotaOpen && <ClineQuotaSection account={displayedClineQuota} brandIcon={icon} />}
-          {(!quota || quota.error) && (
-            <button className="quotaTrigger" onClick={refreshQuota} disabled={quotaLoading}>
-              {quotaLoading ? '查询中…' : '点击此处刷新额度'}
-            </button>
-          )}
-        </>
-      ) : isCodex ? (
-        codexQuota ? (
-          <CodexQuotaSection quota={codexQuota} brandIcon={icon} />
-        ) : (
-          <>
-            <button className="quotaTrigger" onClick={refreshCodex} disabled={!file.auth_index || codexLoading}>
-              {codexLoading ? '刷新中…' : file.auth_index ? '点击此处刷新额度' : '该凭证缺少运行时 auth_index'}
-            </button>
-            {codexError && !codexLoading && <QuotaSection account={{ error: codexError }} brandIcon={icon} />}
-          </>
-        )
-      ) : isAntigravity ? (
-        antigravityQuota ? (
-          <AntigravityQuotaSection quota={antigravityQuota} />
-        ) : (
-          <AntigravityQuotaPlaceholder
-            loading={antigravityLoading}
-            error={antigravityError}
-            hasAuthIndex={Boolean(file.auth_index)}
-            onRefresh={refreshAntigravity}
-          />
-        )
-      ) : (
-        <div className="quotaMeta quotaEmpty">暂无额度信号，发起一次请求后由 CPA 采集</div>
-      )}
-
+      <div className="nx-quota">
+        {quota ? (result.source==='codex' ? <CodexQuotaSection quota={quota} brandIcon={icon}/> :
+          result.source==='antigravity' ? <AntigravityQuotaSection quota={quota}/> :
+          result.source==='nexus' ? (isCline ? <ClineQuotaSection account={quota} brandIcon={icon}/> : <QuotaSection account={quota} brandIcon={icon}/>) :
+          <GenericQuota data={quota}/>) :
+          isCline && displayedClineQuota ? <ClineQuotaSection account={displayedClineQuota} brandIcon={icon}/> :
+          signals.length ? signals.map((s,i)=><div key={i} className="quotaMeta">最近观测 · {s.label} {s.value} {s.time && formatDate(s.time)}</div>) :
+          <div className="quotaMeta">{file.canRefresh ? '额度未查询' : '暂无主动额度接口'}</div>}
+        {result?.updated && <small className="muted">{result.source} · 更新于 {formatDate(result.updated)}</small>}
+        {result?.error && <div className="quotaError">{quota?'数据已过期 · ':''}{result.error}</div>}
+      </div>
       {models && (
         <div className="modelsPanel">
           <div className="modelsHead">
@@ -1621,26 +1451,28 @@ function Card({ file, mgmtKey, onChanged, refreshAll, onOpenQuotaTrigger }) {
       <footer className="actions">
         <div className="actionsMain">
           <button className="btn modelButton" onClick={showModels} disabled={modelsLoading} title="查看支持的模型">
-            {modelsLoading ? '加载中…' : <><ModelClusterIcon size={14} /><span>模型</span></>}
+            {modelsLoading ? '加载中…' : <><Boxes size={14} /><span>模型</span></>}
           </button>
-          {(isCodex || isAntigravity || providerKey === 'claude') && (
-            <button className="btn iconButton" onClick={() => onOpenQuotaTrigger?.(file.auth_index)} disabled={!file.auth_index} title="设置每日 Quota 唤醒" aria-label="设置每日 Quota 唤醒">
-              <ClockIcon />
+          {file.account_type !== 'api_key' && (isCodex || isAntigravity || providerKey === 'claude') && (
+            <button className="btn" onClick={() => onOpenQuotaTrigger?.(file.auth_index)} disabled={!file.auth_index} title="设置每日 Quota 唤醒" aria-label="设置每日 Quota 唤醒">
+              <Clock size={15} /> {planCount}
             </button>
           )}
           <button
             className="btn iconButton"
-            onClick={isKiro || isCline || isWorkBuddy ? refreshQuota : isAntigravity ? refreshAntigravity : isCodex ? refreshCodex : onChanged}
+            onClick={() => refresh(file,true)}
             title="刷新额度"
-            disabled={quotaLoading || codexLoading || antigravityLoading}
-          ><RefreshIcon /></button>
-          <button className="btn iconButton" onClick={downloadFile} title="下载认证文件"><DownloadIcon /></button>
-          <button className="btn iconButton dangerButton" onClick={deleteFile} title="删除认证文件" disabled={deleting}>
-            {deleting ? '…' : <TrashIcon />}
-          </button>
-          {isKiro && (
-            <button className="btn iconButton" onClick={startRelogin} title="重新登录"><RefreshIcon /></button>
-          )}
+            disabled={result?.loading || disabled || !file.canRefresh}
+          ><RefreshCw size={15} className={result?.loading?'spinning':''}/></button>
+          <details className="nx-more" onKeyDown={e=>{if(e.key==='Escape')e.currentTarget.open=false}}
+            onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))e.currentTarget.open=false}}>
+            <summary title="更多操作" aria-label="更多操作"><MoreHorizontal size={17}/></summary>
+            <div onClick={e=>{e.currentTarget.parentElement.open=false}}>
+              <button className="btn" onClick={downloadFile}><Download size={15}/>下载认证文件</button>
+              {isKiro && <button className="btn" onClick={startRelogin}><RefreshCw size={15}/>重新登录</button>}
+              <button className="btn dangerButton" onClick={deleteFile} disabled={deleting}><Trash2 size={15}/>删除认证文件</button>
+            </div>
+          </details>
         </div>
         <div className="toggleWrap">
           <span className="toggleLabel">启用</span>
@@ -1687,18 +1519,6 @@ function Card({ file, mgmtKey, onChanged, refreshAll, onOpenQuotaTrigger }) {
   );
 }
 
-function quotaTriggerConfigShape(schedule) {
-  return {
-    id: schedule.id,
-    provider: normalizeKey(schedule.provider),
-    auth_index: schedule.auth_index,
-    model: schedule.model,
-    time: schedule.time,
-    timezone: schedule.timezone,
-    enabled: schedule.enabled !== false,
-  };
-}
-
 function quotaTriggerAccountLabel(file) {
   return file?.email || file?.label || file?.name || file?.auth_index || '未命名凭证';
 }
@@ -1739,7 +1559,7 @@ function normalizeQuotaTriggerModels(models) {
 
 function QuotaTriggerPanel({ mgmtKey, files, targetAuthIndex, onClose, onChanged }) {
   const candidates = useMemo(
-    () => files.filter((file) => ['codex', 'antigravity', 'claude'].includes(normalizeKey(file.provider || file.type)) && file.auth_index),
+    () => files.filter((file) => file.account_type !== 'api_key' && ['codex', 'antigravity', 'claude'].includes(normalizeKey(file.provider || file.type)) && file.auth_index),
     [files]
   );
   const browserTimezone = useMemo(() => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', []);
@@ -1751,7 +1571,11 @@ function QuotaTriggerPanel({ mgmtKey, files, targetAuthIndex, onClose, onChanged
   const [saving, setSaving] = useState(false);
   const [runningId, setRunningId] = useState('');
   const [editingId, setEditingId] = useState('');
-  const [formOpen, setFormOpen] = useState(true);
+  const [formOpen, setFormOpen] = useState(false);
+  const [points,setPoints] = useState([]);
+  const base=useRef(null);
+  const revision=useRef(0);
+  const dialog=useRef(null);
   const [formError, setFormError] = useState('');
   const [notice, setNotice] = useState('');
   const [form, setForm] = useState({
@@ -1765,7 +1589,7 @@ function QuotaTriggerPanel({ mgmtKey, files, targetAuthIndex, onClose, onChanged
   });
 
   const candidateFor = useCallback(
-    (authIndex, allowFallback = true) => candidates.find((file) => file.auth_index === authIndex) || (allowFallback ? candidates[0] : null),
+    authIndex => candidates.find(file=>file.auth_index===authIndex) || null,
     [candidates]
   );
 
@@ -1787,15 +1611,15 @@ function QuotaTriggerPanel({ mgmtKey, files, targetAuthIndex, onClose, onChanged
   );
 
   const load = useCallback(async () => {
+    const rev=++revision.current;
     setLoading(true);
-    setFormError('');
     try {
       const data = await request('/quota-triggers', mgmtKey);
-      setSchedules(Array.isArray(data.schedules) ? data.schedules : []);
+      if(rev===revision.current && Array.isArray(data.schedules)) setSchedules(data.schedules);
     } catch (e) {
       setFormError(`计划读取失败：${e.message}`);
     } finally {
-      setLoading(false);
+      if(rev===revision.current)setLoading(false);
     }
   }, [mgmtKey]);
 
@@ -1804,37 +1628,26 @@ function QuotaTriggerPanel({ mgmtKey, files, targetAuthIndex, onClose, onChanged
   }, [load]);
 
   useEffect(() => {
+    if (saving) return;
     const timer = window.setInterval(load, 30000);
     return () => window.clearInterval(timer);
-  }, [load]);
-
-  useEffect(() => {
-    if (editingId) return;
-    setForm((current) => formFor(targetAuthIndex || current.auth_index));
-  }, [editingId, formFor, targetAuthIndex]);
-
-  useEffect(() => {
-    if (!targetAuthIndex || !schedules.length || editingId) return;
-    const existing = schedules.find((schedule) => schedule.auth_index === targetAuthIndex);
-    if (!existing) return;
-    setEditingId(existing.id);
-    setForm(formFor(existing.auth_index, existing));
-    setFormOpen(true);
-  }, [editingId, formFor, schedules, targetAuthIndex]);
+  }, [load,saving]);
 
   const persist = useCallback(
-    async (nextSchedules) => {
+    async (nextSchedules, expected=fingerprint(schedules)) => {
+      revision.current++;
+      setLoading(false);
       setSaving(true);
       setFormError('');
       try {
-        await request(`/plugins/${NEXUS_PLUGIN_ID}/config`, mgmtKey, {
-          base: MGMT,
-          method: 'PATCH',
-          body: JSON.stringify({ quota_triggers: nextSchedules.map(quotaTriggerConfigShape) }),
-        });
-        setSchedules(nextSchedules);
+        const save=()=>persistPlans(
+          async()=> (await request('/quota-triggers',mgmtKey)).schedules,
+          entries=>request(`/plugins/${NEXUS_PLUGIN_ID}/config`, mgmtKey, {
+            base: MGMT,method:'PATCH',body: JSON.stringify({quota_triggers:entries}),
+          }),expected,nextSchedules);
+        const actual=navigator.locks ? await navigator.locks.request('nexus-quota-plans',save) : await save();
+        setSchedules(actual);
         setNotice('计划已保存，后台调度已更新');
-        window.setTimeout(load, 300);
         onChanged?.();
         return true;
       } catch (e) {
@@ -1844,7 +1657,7 @@ function QuotaTriggerPanel({ mgmtKey, files, targetAuthIndex, onClose, onChanged
         setSaving(false);
       }
     },
-    [load, mgmtKey, onChanged]
+    [schedules, mgmtKey, onChanged]
   );
 
   const saveForm = useCallback(
@@ -1874,55 +1687,58 @@ function QuotaTriggerPanel({ mgmtKey, files, targetAuthIndex, onClose, onChanged
         setFormError('时区无效，请使用例如 Asia/Shanghai 的时区名称');
         return;
       }
-      const duplicate = schedules.find((schedule) => schedule.auth_index === authIndex && schedule.id !== editingId);
-      if (duplicate) {
-        setFormError('这个凭证已经有一个计划，请直接编辑现有计划');
+      const file=candidateFor(authIndex);
+      if (!file || file.disabled || file.provider!==form.provider) {
+        setFormError('账户已失效、停用或模型不在可用清单中');
         return;
       }
-      const item = {
-        ...form,
-        id: editingId || `qt-${Date.now().toString(36)}`,
-        auth_index: authIndex,
-        model,
-        timezone: form.timezone.trim(),
-        enabled: form.enabled !== false,
-      };
-      const next = editingId
-        ? schedules.map((schedule) => (schedule.id === editingId ? item : schedule))
-        : [...schedules, item];
-      if (await persist(next)) {
+      let next;
+      setSaving(true);
+      try {
+        next=expandPlans(schedules,{...form,model},points,editingId);
+        const current=normalizeQuotaTriggerModels(await fetchAuthFileModels(file.id,mgmtKey));
+        if ([model,...points.map(p=>p.model)].some(id=>!current.some(m=>m.value===id))) {
+          setModelsByCredential(old=>({...old,[authIndex]:current}));
+          throw Error('模型已不在该账户的可用清单中');
+        }
+      } catch(e){setSaving(false);setFormError(e.message);return;}
+      if (await persist(next,base.current)) {
         setEditingId('');
         setFormOpen(false);
       }
     },
-    [editingId, form, modelsError, persist, schedules]
+    [editingId, form, modelsError, persist, schedules, points, mgmtKey, candidateFor]
   );
 
   const startNew = useCallback(
     (authIndex = targetAuthIndex) => {
+      base.current=fingerprint(schedules);
+      setPoints([]);
       setEditingId('');
-      setForm(formFor(authIndex || candidates[0]?.auth_index));
+      setForm(formFor(authIndex || candidates.find(c=>!c.disabled)?.auth_index));
       setFormError('');
       setNotice('');
       setFormOpen(true);
     },
-    [candidates, formFor, targetAuthIndex]
+    [candidates, formFor, targetAuthIndex,schedules]
   );
 
   const editSchedule = useCallback(
-    (schedule) => {
-      setEditingId(schedule.id);
+    (schedule,copy=false) => {
+      base.current=fingerprint(schedules);
+      setPoints([]);
+      setEditingId(copy?'':schedule.id);
       setForm(formFor(schedule.auth_index, schedule));
       setFormError('');
       setNotice('');
       setFormOpen(true);
     },
-    [formFor]
+    [formFor,schedules]
   );
 
   const removeSchedule = useCallback(
     async (schedule) => {
-      if (!window.confirm(`删除“${quotaTriggerAccountLabel(candidateFor(schedule.auth_index, false))}”的每日触发计划吗？`)) return;
+      if (!window.confirm(`删除「${quotaTriggerAccountLabel(candidateFor(schedule.auth_index) || schedule)}」的 ${schedule.time} ${schedule.timezone} · ${schedule.model} 计划？`)) return;
       await persist(schedules.filter((item) => item.id !== schedule.id));
       if (editingId === schedule.id) {
         setEditingId('');
@@ -1934,22 +1750,31 @@ function QuotaTriggerPanel({ mgmtKey, files, targetAuthIndex, onClose, onChanged
 
   const toggleSchedule = useCallback(
     async (schedule) => {
+      const file=candidateFor(schedule.auth_index);
+      if(!schedule.enabled && (!file || file.disabled || file.provider!==schedule.provider)) return setFormError('此计划的凭证已不可用');
       await persist(schedules.map((item) => (item.id === schedule.id ? { ...item, enabled: item.enabled === false } : item)));
     },
-    [persist, schedules]
+    [candidateFor, persist, schedules]
   );
 
   const runNow = useCallback(
     async (schedule) => {
+      const file=candidateFor(schedule.auth_index);
+      if(!schedule.enabled || !file || file.disabled || file.provider!==schedule.provider) return setFormError('计划或凭证已不可用');
+      if(!window.confirm(`立即为「${quotaTriggerAccountLabel(file)}」调用 ${schedule.model}？本次唤醒会产生一次真实模型请求。`)) return;
       setRunningId(schedule.id);
       setFormError('');
       setNotice('');
       try {
+        const current=normalizeQuotaTriggerModels(await fetchAuthFileModels(file.id,mgmtKey));
+        if (!current.some(m=>m.value===quotaTriggerModelValue(schedule.model))) throw Error('模型已不在该账户的可用清单中');
+        const latest=await request('/quota-triggers',mgmtKey);
+        if (fingerprint(latest.schedules)!==fingerprint(schedules)) throw Error('计划已变更，请刷新后重试');
         const result = await request('/quota-triggers/run', mgmtKey, {
           method: 'POST',
           body: JSON.stringify({ id: schedule.id }),
         });
-        if (result.status === 'success') setNotice(`${quotaTriggerAccountLabel(candidateFor(schedule.auth_index, false))} 已完成一次唤醒请求`);
+        if (result.status === 'success') setNotice(`${quotaTriggerAccountLabel(file)} 已完成一次唤醒请求`);
         else setFormError(result.message || '唤醒失败');
         await load();
         onChanged?.();
@@ -1959,11 +1784,11 @@ function QuotaTriggerPanel({ mgmtKey, files, targetAuthIndex, onClose, onChanged
         setRunningId('');
       }
     },
-    [candidateFor, load, mgmtKey, onChanged]
+    [candidateFor, load, mgmtKey, onChanged,schedules]
   );
 
   const selectedCandidate = candidateFor(form.auth_index);
-  const selectedCredentialKey = selectedCandidate?.name || selectedCandidate?.auth_index || '';
+  const selectedCredentialKey = selectedCandidate?.auth_index || '';
   const availableModels = selectedCredentialKey ? modelsByCredential[selectedCredentialKey] || [] : [];
   const modelOptions = useMemo(() => {
     const options = [...availableModels];
@@ -1976,8 +1801,8 @@ function QuotaTriggerPanel({ mgmtKey, files, targetAuthIndex, onClose, onChanged
 
   useEffect(() => {
     const candidate = selectedCandidate;
-    const credentialKey = candidate?.name || candidate?.auth_index || '';
-    if (!credentialKey || !candidate?.name) {
+    const credentialKey = candidate?.auth_index || '';
+    if (!credentialKey || !candidate?.id) {
       setModelsLoading(false);
       setModelsError('');
       return undefined;
@@ -2000,7 +1825,7 @@ function QuotaTriggerPanel({ mgmtKey, files, targetAuthIndex, onClose, onChanged
     let cancelled = false;
     setModelsLoading(true);
     setModelsError('');
-    fetchAuthFileModels(candidate.name, mgmtKey)
+    fetchAuthFileModels(candidate.id, mgmtKey)
       .then((models) => {
         if (cancelled) return;
         const options = normalizeQuotaTriggerModels(models);
@@ -2023,9 +1848,17 @@ function QuotaTriggerPanel({ mgmtKey, files, targetAuthIndex, onClose, onChanged
     return () => {
       cancelled = true;
     };
-  }, [mgmtKey, modelsByCredential, selectedCandidate?.auth_index, selectedCandidate?.name]);
+  }, [mgmtKey, modelsByCredential, selectedCandidate?.auth_index, selectedCandidate?.id]);
 
   const busy = saving || Boolean(runningId);
+  const shown=schedules.filter(s=>!targetAuthIndex || s.auth_index===targetAuthIndex)
+    .sort((a,b)=>a.auth_index.localeCompare(b.auth_index) || (a.next_run_at || 'z').localeCompare(b.next_run_at || 'z') || a.time.localeCompare(b.time));
+  useEffect(()=>{
+    const previous=document.activeElement;
+    const node=dialog.current;
+    node.showModal();
+    return ()=>{node.close();previous?.focus()};
+  },[]);
 
   useEffect(() => {
     const handleKeyDown = (event) => {
@@ -2043,7 +1876,7 @@ function QuotaTriggerPanel({ mgmtKey, files, targetAuthIndex, onClose, onChanged
         if (event.target === event.currentTarget && !busy) onClose();
       }}
     >
-      <section
+      <dialog ref={dialog} onCancel={event=>{event.preventDefault();if(!busy)onClose()}}
         className="panel quotaTriggerPanel quotaTriggerModal"
         role="dialog"
         aria-modal="true"
@@ -2055,7 +1888,7 @@ function QuotaTriggerPanel({ mgmtKey, files, targetAuthIndex, onClose, onChanged
             <div className="quotaTriggerTitle"><ClockIcon /><h2 id="quota-trigger-title">Quota 唤醒计划</h2></div>
             <span className="muted">按账户和本地时间定时发起一次真实模型请求</span>
           </div>
-          <button type="button" className="btn iconButton" onClick={onClose} disabled={busy} title="关闭计划弹窗" aria-label="关闭计划弹窗">×</button>
+          <button type="button" className="btn iconButton" onClick={onClose} disabled={busy} title="关闭计划弹窗" aria-label="关闭计划弹窗"><X size={16}/></button>
         </div>
 
         <div className="triggerNotice">
@@ -2074,6 +1907,7 @@ function QuotaTriggerPanel({ mgmtKey, files, targetAuthIndex, onClose, onChanged
                   value={form.auth_index}
                   onChange={(event) => {
                     const candidate = candidateFor(event.target.value);
+                    setPoints([]);
                     const nextProvider = normalizeKey(candidate?.provider || candidate?.type || 'codex');
                     setForm((current) => ({
                       ...current,
@@ -2085,7 +1919,7 @@ function QuotaTriggerPanel({ mgmtKey, files, targetAuthIndex, onClose, onChanged
                   disabled={!candidates.length || saving}
                 >
                   <option value="">选择 Codex、Antigravity 或 Claude 凭证</option>
-                  {candidates.map((file) => <option key={file.auth_index} value={file.auth_index}>{quotaTriggerAccountLabel(file)}</option>)}
+                  {candidates.map((file) => <option key={file.auth_index} value={file.auth_index} disabled={file.disabled}>{quotaTriggerAccountLabel(file)}</option>)}
                 </select>
               </label>
               <label className="triggerField">
@@ -2115,23 +1949,33 @@ function QuotaTriggerPanel({ mgmtKey, files, targetAuthIndex, onClose, onChanged
                 <small>{modelsError || (modelsLoading ? '正在从 CPA 获取可用模型' : modelOptions.length ? `${modelOptions.length} 个可用模型` : '该凭证没有返回可用模型')}</small>
               </label>
             </div>
+            {points.map((point,i)=><div className="nx-point" key={i}>
+              <input type="time" required aria-label={`时间 ${i+2}`} value={point.time} onChange={e=>setPoints(points.map((p,j)=>i===j?{...p,time:e.target.value}:p))}/>
+              <select aria-label={`模型 ${i+2}`} value={point.model} onChange={e=>setPoints(points.map((p,j)=>i===j?{...p,model:e.target.value}:p))}>
+                {availableModels.map(m=><option key={m.value} value={m.value}>{m.label}</option>)}
+              </select>
+              <button type="button" className="nx-icon" title="移除时间" onClick={()=>setPoints(points.filter((_,j)=>j!==i))}><X size={15}/></button>
+            </div>)}
+            {!editingId && <button type="button" className="btn" disabled={!form.model || busy}
+              onClick={()=>setPoints([...points,{time:'',model:form.model}])}><Plus size={14}/>添加时间</button>}
             <div className="quotaTriggerFormActions">
               <span className="muted">{editingId ? '编辑现有计划' : '新建每日计划'}</span>
               <div>
-                {editingId && <button type="button" className="btn" onClick={() => { setEditingId(''); setFormOpen(false); }}>取消编辑</button>}
+                <button type="button" className="btn" onClick={() => { setEditingId(''); setFormOpen(false); setFormError('');load(); }}>取消编辑</button>
                 <button type="submit" className="btn btnPrimary" disabled={saving || modelsLoading || !candidates.length || !form.model.trim()}>{saving ? '保存中…' : '保存计划'}</button>
               </div>
             </div>
           </form>
         ) : (
-          <button type="button" className="btn quotaTriggerNew" onClick={() => startNew()} disabled={!candidates.length}>新建唤醒计划</button>
+          <button type="button" className="btn quotaTriggerNew" onClick={() => startNew()} disabled={loading || !candidates.length}>新建唤醒计划</button>
         )}
 
         <div className="quotaTriggerList">
-          <div className="quotaTriggerListHead"><strong>已配置计划</strong><span className="muted">{loading ? '读取中…' : `${schedules.length} 个`}</span></div>
-          {!loading && !schedules.length && <div className="quotaEmpty">还没有计划。比如选择一个账户，设置每天 08:30。</div>}
-          {schedules.map((schedule) => {
-            const file = candidateFor(schedule.auth_index, false);
+          <div className="quotaTriggerListHead"><strong>已配置计划</strong><span className="muted">{loading ? '读取中…' : `${shown.length} 个`}</span></div>
+          {!loading && !shown.length && <div className="quotaEmpty">暂无计划</div>}
+          {shown.map((schedule,index) => {
+            const candidate = candidateFor(schedule.auth_index);
+            const file = candidate?.provider === schedule.provider ? candidate : null;
             const scheduleProvider = normalizeKey(schedule.provider);
             const isRunning = runningId === schedule.id || schedule.running;
             const status = schedule.last_status === 'success'
@@ -2142,27 +1986,31 @@ function QuotaTriggerPanel({ mgmtKey, files, targetAuthIndex, onClose, onChanged
                   ? '正在执行…'
                   : '尚未执行';
             return (
-              <div className={`quotaTriggerRow${schedule.enabled === false ? ' quotaTriggerRowDisabled' : ''}`} key={schedule.id}>
+              <React.Fragment key={schedule.id}>
+              {shown[index-1]?.auth_index!==schedule.auth_index && <h3 className="nx-plan-label">{file?quotaTriggerAccountLabel(file)+(file.disabled?' · 已停用':''):`${schedule.auth_index} · 账户不可用`}</h3>}
+              <div className={`quotaTriggerRow${schedule.enabled === false ? ' quotaTriggerRowDisabled' : ''}`}>
                 <div className="quotaTriggerRowMain">
                   <div className="quotaTriggerRowTitle">
                     <span className={`triggerProviderTag triggerProvider${scheduleProvider}`}>{typeLabel(scheduleProvider)}</span>
-                    <strong title={quotaTriggerAccountLabel(file)}>{quotaTriggerAccountLabel(file)}</strong>
+                    <strong>{schedule.time} · {schedule.enabled?'已启用':'已停用'}</strong>
                   </div>
-                  <div className="quotaTriggerRowMeta">每天 {schedule.time} · {schedule.timezone} · {schedule.model}</div>
+                  <div className="quotaTriggerRowMeta">{schedule.timezone} · {schedule.model}</div>
                   <div className={`quotaTriggerRowStatus ${schedule.last_status === 'error' ? 'quotaTriggerStatusError' : schedule.last_status === 'success' ? 'quotaTriggerStatusSuccess' : ''}`} title={schedule.last_error || status}>{status}</div>
                   {schedule.enabled !== false && schedule.next_run_at && <div className="quotaTriggerRowNext">下次：{quotaTriggerTimestamp(schedule.next_run_at)}</div>}
                 </div>
                 <div className="quotaTriggerRowActions">
-                  <button type="button" className={`toggle ${schedule.enabled !== false ? 'checked' : ''}`} role="switch" aria-checked={schedule.enabled !== false} onClick={() => toggleSchedule(schedule)} disabled={saving || isRunning} title={schedule.enabled === false ? '启用计划' : '停用计划'}><span className="toggleThumb" /></button>
-                  <button type="button" className="btn iconButton" onClick={() => runNow(schedule)} disabled={saving || isRunning} title="立即触发" aria-label="立即触发">{isRunning ? <RefreshIcon /> : <PlayIcon />}</button>
-                  <button type="button" className="btn iconButton" onClick={() => editSchedule(schedule)} disabled={saving || isRunning} title="编辑计划" aria-label="编辑计划">✎</button>
-                  <button type="button" className="btn iconButton dangerButton" onClick={() => removeSchedule(schedule)} disabled={saving || isRunning} title="删除计划" aria-label="删除计划"><TrashIcon /></button>
+                  <button type="button" className={`toggle ${schedule.enabled !== false ? 'checked' : ''}`} role="switch" aria-checked={schedule.enabled !== false} onClick={() => toggleSchedule(schedule)} disabled={busy || isRunning || (!schedule.enabled && (!file || file.disabled))} title={schedule.enabled === false ? '启用计划' : '停用计划'}><span className="toggleThumb" /></button>
+                  <button type="button" className="btn iconButton" onClick={() => runNow(schedule)} disabled={!file || file.disabled || busy || isRunning || !schedule.enabled} title="立即触发" aria-label="立即触发">{isRunning ? <RefreshIcon /> : <PlayIcon />}</button>
+                  <button type="button" className="btn iconButton" onClick={() => editSchedule(schedule,true)} disabled={!file || busy} title="复制计划" aria-label="复制计划"><Copy size={15}/></button>
+                  <button type="button" className="btn iconButton" onClick={() => editSchedule(schedule)} disabled={!file || saving || isRunning} title="编辑计划" aria-label="编辑计划"><Pencil size={15}/></button>
+                  <button type="button" className="btn iconButton dangerButton" onClick={() => removeSchedule(schedule)} disabled={saving || isRunning} title="删除计划" aria-label="删除计划"><Trash2 size={15}/></button>
                 </div>
               </div>
+              </React.Fragment>
             );
           })}
         </div>
-      </section>
+      </dialog>
     </div>
   );
 }
@@ -2214,19 +2062,6 @@ function OAuthBrandIcon({ provider, size = 22 }) {
         <img src={item.icon} alt="" width={size} height={size} onError={() => setFailed(true)} />
       )}
     </span>
-  );
-}
-
-function OAuthEntry({ onOpen }) {
-  return (
-    <button type="button" className="panel oauthEntry" onClick={onOpen}>
-      <span className="oauthEntryBrand"><OAuthLoginIcon /></span>
-      <span className="oauthEntryCopy">
-        <strong>OAuth 登录</strong>
-        <span className="muted">通过浏览器授权新增一个凭证</span>
-      </span>
-      <span className="oauthEntryArrow" aria-hidden="true">→</span>
-    </button>
   );
 }
 
@@ -2442,15 +2277,34 @@ function OAuthPanel({ provider, mgmtKey, onChanged, onBack }) {
   );
 }
 
-function App() {
-  const [key, setKey] = useState(() => sessionStorage.getItem('nexus-management-key') || '');
-  const [draft, setDraft] = useState(key);
+function App({ login: key }) {
   const [files, setFiles] = useState([]);
   const [filter, setFilter] = useState('all');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const [refreshAllTick, setRefreshAllTick] = useState(0);
-  const [refreshingAll, setRefreshingAll] = useState(false);
+  const [results,setResults] = useState({});
+  const [progress,setProgress] = useState(null);
+  const [query,setQuery] = useState('');
+  const [state,setState] = useState('all');
+  const [sort,setSort] = useState('default');
+  const [compact,setCompact] = useState(false);
+  const [plans,setPlans] = useState([]);
+  const generation=useRef(0);
+  const scheduler=useMemo(()=>{
+    const other=f=>nativeQuota(f,payload=>apiCall(key,payload));
+    const adapters={
+      standard:f=>request('/quota/fetch',key,{base:MGMT,method:'POST',body:JSON.stringify({auth_index:f.auth_index})}),
+      nexus:async f=>{
+        const res=await request('/quotaRequest',key,{method:'POST',body:JSON.stringify({auth_index:f.auth_index})});
+        const account=res.accounts?.find(a=>a.auth_index===f.auth_index);
+        if(!account || account.error || account.status==='error') throw Error('该账户额度查询失败');
+        return account;
+      },
+      codex:f=>fetchCodexQuota(key,f),antigravity:f=>fetchAntigravityQuota(key,f),
+      claude:other,kimi:other,xai:other,grok:other,
+    };
+    return quotaScheduler(f=>resolveQuota(f,adapters),(id,value)=>setResults(old=>({...old,[id]:value})),key.signal);
+  },[key]);
   const [oauthPageOpen, setOauthPageOpen] = useState(false);
   const [quotaTriggerOpen, setQuotaTriggerOpen] = useState(false);
   const [quotaTriggerTarget, setQuotaTriggerTarget] = useState('');
@@ -2479,12 +2333,6 @@ function App() {
     };
   }, []);
 
-  const refreshAllQuotas = useCallback(() => {
-    setRefreshAllTick((n) => n + 1);
-    setRefreshingAll(true);
-    setTimeout(() => setRefreshingAll(false), 900);
-  }, []);
-
   const openQuotaTrigger = useCallback((authIndex = '') => {
     setQuotaTriggerTarget(authIndex);
     setQuotaTriggerOpen(true);
@@ -2492,25 +2340,23 @@ function App() {
 
   const load = useCallback(async () => {
     if (!key) return;
+    const current=++generation.current;
     setLoading(true);
     setError('');
     try {
-      // Prefer CPA native auth-files: it carries success/failed and quota
-      // signals for every provider. Fall back to the plugin's Kiro-only
-      // /credentials if the native endpoint is unavailable.
-      let list = [];
-      try {
-        const af = await request('/auth-files', key, { base: MGMT });
-        list = normalizeAuthFiles(af.files || []);
-      } catch (native) {
-        const data = await request('/credentials', key);
-        list = data.credentials || [];
-      }
-      setFiles(list);
+      const [af,extra,registry,triggers]=await Promise.all([
+        request('/auth-files',key,{base:MGMT}),
+        request('/credentials',key).catch(()=>null),
+        request('/quota/providers',key,{base:MGMT}).catch(()=>null),
+        request('/quota-triggers',key).catch(()=>null),
+      ]);
+      if(current!==generation.current || key.signal.aborted)return;
+      setFiles(normalizeAuthFiles(af.files || [],extra?.credentials,registry?.providers));
+      setPlans(triggers?.schedules ?? []);
     } catch (e) {
-      setError(e.message);
+      if(current===generation.current)setError(e.message);
     } finally {
-      setLoading(false);
+      if(current===generation.current)setLoading(false);
     }
   }, [key]);
 
@@ -2518,71 +2364,42 @@ function App() {
     load();
   }, [load]);
 
-  const visible = useMemo(
-    () =>
-      files.filter((f) =>
-        filter === 'all'
-          ? true
-          : filter === 'disabled'
-            ? f.disabled
-            : normalizeKey(f.provider || f.type) === filter
-      ),
-    [files, filter]
-  );
   const enabled = useMemo(() => files.filter((f) => !f.disabled).length, [files]);
-  // Hide the key box once the key works: set and last load had no auth error.
-  const keyValid = Boolean(key) && !error;
+  const visible=files.filter(f=>(filter==='all'||f.provider===filter) &&
+    (state==='all'||(state==='disabled'?f.disabled:state==='error'?hasAuthFileStatusWarning(f):!f.disabled)) &&
+    [f.label,f.email,f.name,f.provider].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
+  if(sort!=='default')visible.sort((a,b)=>sort==='name'?a.label.localeCompare(b.label):sort==='success'?b.success-a.success:b.failed-a.failed);
+  const failed=files.filter(f=>results[identity(f)]?.error);
+  const refreshing=Boolean(progress?.pending);
 
   return (
     <div className="page">
-      <div className="eyebrow">CLI Proxy API · Plugin Resource</div>
       <div className="pageTitleRow">
         <img src={nexusIcon} alt="" className="pageTitleIcon" />
         <h1 className="pageTitle">Nexus Console</h1>
+        <AccountActions login={key} />
       </div>
 
-      {!keyValid && (
-        <form
-          className="panel keyPanel"
-          onSubmit={(e) => {
-            e.preventDefault();
-            sessionStorage.setItem('nexus-management-key', draft.trim());
-            setKey(draft.trim());
-          }}
-        >
-          <label htmlFor="mkey">Management Key</label>
-          <input
-            id="mkey"
-            type="password"
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            placeholder="输入 CPA Management Key"
-          />
-          <button type="submit" className="btn btnPrimary">
-            保存
-          </button>
-        </form>
-      )}
 
       {key && oauthPageOpen ? (
         <OAuthProviderPage mgmtKey={key} onChanged={load} onBack={() => setOauthPageOpen(false)} />
       ) : (
         <>
-          {key && <OAuthEntry onOpen={() => setOauthPageOpen(true)} />}
-
-      <section className="panel toolbar">
+      <section className="toolbar">
         <div>
           <h2>认证文件</h2>
           <span className="muted">{files.length} 个凭证 · {enabled} 个启用</span>
         </div>
         <div className="toolbarActions">
+          <button className="btn btnPrimary" onClick={()=>setOauthPageOpen(true)}><Plus size={15}/>添加账户</button>
           <button className="btn" onClick={() => openQuotaTrigger()} disabled={!key} title="设置每日 Quota 唤醒计划">
             <ClockIcon />
             <span>Quota 计划</span>
           </button>
-          <button className="btn btnPrimary" onClick={load} disabled={loading} title="重新拉取凭证列表">
+          <button className="btn" onClick={load} disabled={loading} title="重新拉取凭证列表">
             {loading ? '刷新中…' : '刷新列表'}
           </button>
+          <button className="btn" disabled={refreshing || !files.length} onClick={()=>scheduler.batch(files,setProgress)}><RefreshCw size={15}/>刷新全部额度</button>
         </div>
       </section>
 
@@ -2596,57 +2413,31 @@ function App() {
         />
       )}
 
-      <div className="tabs">
-        <div className="tabList">
-          {[
-            ['all', '全部'],
-            ['kiro', 'Kiro'],
-            ['workbuddy', 'WorkBuddy'],
-            ['codex', 'Codex'],
-            ['antigravity', 'Antigravity'],
-            ['disabled', '已停用'],
-          ].map(([value, text]) => (
-            <button
-              key={value}
-              className={`tab ${filter === value ? 'active' : ''}`}
-              onClick={() => setFilter(value)}
-            >
-              {text}
-            </button>
-          ))}
-        </div>
-        <button
-          className="refreshAllBtn"
-          onClick={refreshAllQuotas}
-          disabled={!key || refreshingAll}
-          title="刷新所有凭证的额度"
-        >
-          <svg
-            className={refreshingAll ? 'spinning' : undefined}
-            width="14"
-            height="14"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M3 12a9 9 0 0 1 15-6.7L21 8" />
-            <path d="M21 3v5h-5" />
-            <path d="M21 12a9 9 0 0 1-15 6.7L3 16" />
-            <path d="M3 21v-5h5" />
-          </svg>
-          刷新全部凭证
-        </button>
+      <div className="nx-filters">
+        <input type="search" aria-label="搜索账户" placeholder="搜索账户、文件或提供方" value={query} onChange={e=>setQuery(e.target.value)}/>
+        <select aria-label="提供方" value={filter} onChange={e=>setFilter(e.target.value)}>
+          <option value="all">全部提供方</option>
+          {[...new Set(files.map(f=>f.provider))].sort().map(p=><option key={p} value={p}>{typeLabel(p)}</option>)}
+        </select>
+        <select aria-label="状态筛选" value={state} onChange={e=>setState(e.target.value)}>
+          <option value="all">全部状态</option><option value="enabled">已启用</option><option value="disabled">已停用</option><option value="error">异常</option>
+        </select>
+        <select aria-label="排序" value={sort} onChange={e=>setSort(e.target.value)}>
+          <option value="default">默认排序</option><option value="name">账户名称</option><option value="success">成功次数</option><option value="failed">失败次数</option>
+        </select>
+        <button className="btn" disabled={refreshing || !visible.length} onClick={()=>scheduler.batch(visible,setProgress)}>刷新筛选结果 · {visible.length}</button>
+        <div className="nx-view"><button className="nx-icon" title="卡片视图" aria-pressed={!compact} onClick={()=>setCompact(false)}><LayoutGrid size={16}/></button>
+          <button className="nx-icon" title="紧凑列表" aria-pressed={compact} onClick={()=>setCompact(true)}><List size={16}/></button></div>
       </div>
-
+      {(progress || failed.length>0) && <div className="nx-progress" role="status">
+        {progress && <span>{progress.total-progress.pending} / {progress.total} · 成功 {progress.success} · 失败 {progress.failed} · 跳过 {progress.skipped} · 等待 {progress.pending}</span>}
+        {failed.length>0 && <button className="btn" disabled={refreshing} onClick={()=>scheduler.batch(failed,setProgress)}>重试失败项 · {failed.length}</button>}
+      </div>}
       {error && <div className="errorBox">{error}</div>}
 
-      <section className="grid">
+      <section className={`grid ${compact?'nx-list':''}`}>
         {visible.map((f) => (
-          <Card key={`${f.provider}:${f.auth_index || f.name}`} file={f} mgmtKey={key} onChanged={load} refreshAll={refreshAllTick} onOpenQuotaTrigger={openQuotaTrigger} />
+          <Card key={identity(f)} file={f} mgmtKey={key} onChanged={load} result={results[identity(f)]} refresh={scheduler.refresh} planCount={plans.filter(s=>s.auth_index===f.auth_index).length} onOpenQuotaTrigger={openQuotaTrigger} />
         ))}
         {!loading && !visible.length && (
           <div className="empty">{key ? '没有匹配的认证文件' : '请输入 Management Key，然后点击保存'}</div>
@@ -2658,4 +2449,6 @@ function App() {
   );
 }
 
-createRoot(document.getElementById('root')).render(<App />);
+createRoot(document.getElementById('root')).render(
+  <Access title="Nexus Console" check={`${MGMT}/auth-files`}>{login => <App login={login} />}</Access>
+);
