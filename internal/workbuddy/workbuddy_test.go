@@ -151,6 +151,7 @@ func TestTransformPayloadIntl(t *testing.T) {
 		"model": "nexus/glm-5.2",
 		"messages": []any{
 			map[string]any{"role": "system", "content": "Custom system instructions."},
+			map[string]any{"role": "developer", "content": []any{map[string]any{"type": "text", "text": "Keep it short."}}},
 			map[string]any{"role": "user", "content": "Explain quantum computing."},
 		},
 		"reasoning_effort": "none",
@@ -177,9 +178,9 @@ func TestTransformPayloadIntl(t *testing.T) {
 		t.Fatalf("expected 2 messages, got %d", len(messages))
 	}
 
-	// First message should be CodeBuddy Code system prompt
+	// Intl requires one leading message without losing client instructions.
 	firstMsg := messages[0].(map[string]any)
-	if firstMsg["role"] != "system" || firstMsg["content"] != "You are CodeBuddy Code." {
+	if firstMsg["role"] != "system" || firstMsg["content"] != "Custom system instructions.\n\nKeep it short." {
 		t.Fatalf("expected leading system prompt for Intl, got %v", firstMsg)
 	}
 

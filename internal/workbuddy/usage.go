@@ -3,7 +3,9 @@ package workbuddy
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -11,73 +13,97 @@ import (
 	"github.com/ViceEye/cpa-provider-nexus/internal/pluginrpc"
 )
 
-type billingAccount struct {
-	PackageName              string `json:"PackageName"`
-	Capacity                 any    `json:"Capacity"`
-	PreciseCapacity          string `json:"PreciseCapacity"`
-	CapacityUsed             any    `json:"CapacityUsed"`
-	PreciseCapacityUsed      string `json:"PreciseCapacityUsed"`
-	CycleCapacity            any    `json:"CycleCapacity"`
-	PreciseCycleCapacity     string `json:"PreciseCycleCapacity"`
-	CycleCapacityUsed        any    `json:"CycleCapacityUsed"`
-	PreciseCycleCapacityUsed string `json:"PreciseCycleCapacityUsed"`
-	CycleStartTime           string `json:"CycleStartTime"`
-	CycleEndTime             string `json:"CycleEndTime"`
-	DeductionEndTime         any    `json:"DeductionEndTime"`
-}
+type billingAccount map[string]any
 
-func parseNumber(precise string, plain any) float64 {
-	if precise != "" {
-		if v, err := strconv.ParseFloat(precise, 64); err == nil {
-			return v
+func (a billingAccount) number(keys ...string) (float64, bool) {
+	for _, key := range keys {
+		if a[key] == nil {
+			continue
+		}
+		v, err := strconv.ParseFloat(strings.TrimSpace(fmt.Sprint(a[key])), 64)
+		if err == nil && !math.IsInf(v, 0) && !math.IsNaN(v) {
+			return v, true
 		}
 	}
-	if plain != nil {
-		switch v := plain.(type) {
-		case float64:
-			return v
-		case int:
-			return float64(v)
-		case string:
-			if f, err := strconv.ParseFloat(v, 64); err == nil {
-				return f
-			}
-		}
-	}
-	return 0
+	return 0, false
 }
 
-func parseUnixSeconds(v any) int64 {
-	if v == nil {
-		return 0
+func billingTime(raw any) time.Time {
+	str := strings.TrimSpace(fmt.Sprint(raw))
+	if v, ok := raw.(float64); ok {
+		str = strconv.FormatFloat(v, 'f', -1, 64)
 	}
-	switch val := v.(type) {
-	case float64:
-		return int64(val)
-	case int64:
-		return val
-	case int:
-		return int64(val)
-	case string:
-		if sec, err := strconv.ParseInt(val, 10, 64); err == nil {
-			return sec
+	if epoch, err := strconv.ParseInt(str, 10, 64); err == nil && epoch > 0 {
+		if epoch >= 1e12 {
+			return time.UnixMilli(epoch).UTC()
 		}
+		return time.Unix(epoch, 0).UTC()
 	}
-	return 0
-}
-
-func parseTime(str string) time.Time {
-	formats := []string{
-		"2006-01-02 15:04:05",
-		"2006-01-02T15:04:05Z",
-		time.RFC3339,
-	}
-	for _, f := range formats {
+	for _, f := range []string{time.DateTime, time.RFC3339} {
 		if t, err := time.Parse(f, str); err == nil {
 			return t
 		}
 	}
 	return time.Time{}
+}
+
+type creditPack struct {
+	name, cadence          string
+	end                    time.Time
+	limit, used, remaining float64
+}
+
+// Prefer the gateway's precise values; a reported zero is not a missing field.
+func (a billingAccount) credits(prefix string) (limit, used, remaining float64, ok bool) {
+	key := prefix + "Capacity"
+	limit, hasLimit := a.number(key+"SizePrecise", "Precise"+key, key+"Size", key)
+	used, hasUsed := a.number(key+"UsedPrecise", "Precise"+key+"Used", key+"Used")
+	remaining, hasRemaining := a.number(key+"RemainPrecise", key+"Remain")
+	if !hasLimit || limit < 0 || (!hasUsed && !hasRemaining) {
+		return 0, 0, 0, false
+	}
+	if !hasUsed {
+		used = math.Max(0, limit-remaining)
+	}
+	if !hasRemaining {
+		remaining = limit - used
+	}
+	return limit, used, math.Max(0, remaining), true
+}
+
+func (a billingAccount) pack() (creditPack, bool) {
+	end, expiry := billingTime(a["CycleEndTime"]), billingTime(a["DeductionEndTime"])
+	name, _ := a["PackageName"].(string)
+	if name == "" {
+		name, _ = a["SubProductName"].(string)
+	}
+	if name == "" {
+		name = "WorkBuddy"
+	}
+	p := creditPack{name: name, end: end, cadence: "bonus"}
+	recurring := !end.IsZero() && expiry.Sub(end) > 48*time.Hour
+	var ok bool
+	if recurring || end.IsZero() || expiry.IsZero() {
+		p.limit, p.used, p.remaining, ok = a.credits("Cycle")
+	}
+	if recurring || ok {
+		d := end.Sub(billingTime(a["CycleStartTime"]))
+		switch {
+		case d > 0 && d <= 36*time.Hour:
+			p.cadence = "daily"
+		case d > 0 && d <= 10*24*time.Hour:
+			p.cadence = "weekly"
+		default:
+			p.cadence = "monthly"
+		}
+	}
+	if !ok {
+		p.limit, p.used, p.remaining, ok = a.credits("")
+	}
+	if p.end.IsZero() && p.cadence == "bonus" {
+		p.end = expiry
+	}
+	return p, ok
 }
 
 // Usage queries the CodeBuddy / WorkBuddy quota endpoint.
@@ -148,8 +174,7 @@ func Usage(raw []byte) ([]byte, error) {
 	}
 
 	var quotaResp struct {
-		Code int    `json:"code"`
-		Msg  string `json:"msg"`
+		Code *int `json:"code"`
 		Data struct {
 			Response struct {
 				Data struct {
@@ -165,9 +190,9 @@ func Usage(raw []byte) ([]byte, error) {
 		}), nil
 	}
 
-	if quotaResp.Code != 0 {
+	if quotaResp.Code == nil || *quotaResp.Code != 0 {
 		return managementJSON(http.StatusOK, map[string]any{
-			"accounts": []map[string]any{{"status": "error", "error": fmt.Sprintf("WorkBuddy quota error (%d): %s", quotaResp.Code, quotaResp.Msg)}},
+			"accounts": []map[string]any{{"status": "error", "error": "WorkBuddy quota request rejected"}},
 		}), nil
 	}
 
@@ -187,33 +212,23 @@ func Usage(raw []byte) ([]byte, error) {
 	var usage []map[string]any
 	var totalRemaining float64
 
-	const refillGapSeconds = 2 * 86400 // 2 days
-
-	for i, acc := range accounts {
-		cycleEnd := parseTime(acc.CycleEndTime)
-		deductionEndSec := parseUnixSeconds(acc.DeductionEndTime)
-		cycleEndSec := cycleEnd.Unix()
-
-		isRefill := cycleEndSec > 0 && deductionEndSec > 0 && (deductionEndSec-cycleEndSec) > refillGapSeconds
-
-		var capVal, usedVal float64
-		name := acc.PackageName
-		if name == "" {
-			name = fmt.Sprintf("Pack %d", i+1)
+	packs := make([]creditPack, 0, len(accounts))
+	for _, acc := range accounts {
+		p, ok := acc.pack()
+		if !ok {
+			return managementJSON(http.StatusOK, map[string]any{"accounts": []map[string]any{{"status": "error", "error": "Missing WorkBuddy credit data"}}}), nil
 		}
-
-		if isRefill {
-			capVal = parseNumber(acc.PreciseCycleCapacity, acc.CycleCapacity)
-			usedVal = parseNumber(acc.PreciseCycleCapacityUsed, acc.CycleCapacityUsed)
-		} else {
-			capVal = parseNumber(acc.PreciseCapacity, acc.Capacity)
-			usedVal = parseNumber(acc.PreciseCapacityUsed, acc.CapacityUsed)
+		packs = append(packs, p)
+	}
+	sort.SliceStable(packs, func(i, j int) bool {
+		a, b := packs[i], packs[j]
+		if (a.cadence == "bonus") != (b.cadence == "bonus") {
+			return b.cadence == "bonus"
 		}
-
-		remaining := capVal - usedVal
-		if remaining < 0 {
-			remaining = 0
-		}
+		return !a.end.IsZero() && (b.end.IsZero() || a.end.Before(b.end))
+	})
+	for _, p := range packs {
+		name, capVal, usedVal, remaining := p.name, p.limit, p.used, p.remaining
 		totalRemaining += remaining
 
 		quotaItem := map[string]any{
@@ -224,19 +239,28 @@ func Usage(raw []byte) ([]byte, error) {
 			"unit":      "credit",
 			"unlimited": false,
 		}
-		if !cycleEnd.IsZero() {
-			quotaItem["reset_at"] = cycleEnd.Format(time.RFC3339)
-		}
+		quotaItem["recurring"] = p.cadence != "bonus"
 		quotas = append(quotas, quotaItem)
 		percent := float64(0)
 		if capVal > 0 {
 			percent = usedVal / capVal * 100
 		}
-		usage = append(usage, map[string]any{
+		item := map[string]any{
 			"resource_type": "credits", "display_name": name,
 			"current_usage": usedVal, "usage_limit": capVal,
 			"remaining": remaining, "usage_percent": percent, "unit": "credit",
-		})
+			"cadence": p.cadence,
+		}
+		if !p.end.IsZero() {
+			// Billing returns a wall clock without a time zone. Preserve the provider's date.
+			item["period_end"] = p.end.Format(time.DateOnly)
+			if p.cadence == "bonus" {
+				quotaItem["expires_at"] = p.end.Format(time.RFC3339)
+			} else {
+				quotaItem["reset_at"] = p.end.Format(time.RFC3339)
+			}
+		}
+		usage = append(usage, item)
 	}
 
 	accountName := cred.AccountName
@@ -252,13 +276,12 @@ func Usage(raw []byte) ([]byte, error) {
 		"accounts": []map[string]any{{
 			"status":       "ok",
 			"name":         accountName,
-			"plan":         "WorkBuddy",
+			"plan":         packs[0].name,
 			"subscription": "WorkBuddy",
 			"balance":      totalRemaining,
 			"unit":         "credit",
 			"quotas":       quotas,
 			"usage":        usage,
-			"raw_data":     accounts,
 		}},
 	}), nil
 }

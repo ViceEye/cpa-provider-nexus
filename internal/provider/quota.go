@@ -42,6 +42,8 @@ type quotaCredit struct {
 }
 
 type quotaUsageBreakdown struct {
+	Cadence         string  `json:"cadence,omitempty"`
+	PeriodEnd       string  `json:"period_end,omitempty"`
 	ResourceType    string  `json:"resource_type"`
 	DisplayName     string  `json:"display_name"`
 	Unit            string  `json:"unit,omitempty"`

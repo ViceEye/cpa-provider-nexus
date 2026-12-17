@@ -198,6 +198,12 @@ Windows 上打包已提交源码供 Linux 构建时，使用
 
 ## 历史决策与根因记录
 
+### v0.11.3 WorkBuddy 计费适配（2026-12-17）
+
+- 与 9router `44e0aa4` 的 `open-sse/services/usage/codebuddy-cn.js` 和实际 Intl 响应核对：总量用 `CapacitySizePrecise`，周期总量用 `CycleCapacitySizePrecise`，已用及剩余为 `UsedPrecise` / `RemainPrecise` 后缀。原实现错误读取 `PreciseCycleCapacity`，使正常积分包显示 `0 / 0`。优先精确值，再读普通数字，保留旧字段兼容。未识别数据不得伪造为零。
+- `DeductionEndTime` 可为 Unix 毫秒，统一单位后再与 `CycleEndTime` 比较。差值超过两天按周期包处理，赠送包单独显示到期日；无时区的时间以服务端日期展示。
+- 国际版保留客户端指令，未传时才用原默认值。仅在明确收到 `[DONE]` 时补缺失的完成原因，不能把断流当成功；已有 usage 帧不重复计量。
+
 ### v0.10.4 WorkBuddy 渠道校验适配（2026-10-29）
 
 - 线上 `nexus/deepseek-v4.1-flash` 与 `nexus/wb/deepseek-v4.1-flash`

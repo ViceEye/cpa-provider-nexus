@@ -13,6 +13,68 @@ import (
 
 func testJSON(v any) []byte { b, _ := json.Marshal(v); return b }
 
+func TestWorkBuddyBillingPacks(t *testing.T) {
+	start := "2026-12-01 00:00:00"
+	end := "2026-12-31 23:59:59"
+	acc := billingAccount{
+		"CycleStartTime": start, "CycleEndTime": end, "DeductionEndTime": float64(2053778501000),
+		"CycleCapacitySizePrecise": "100", "CycleCapacityUsedPrecise": "0", "CycleCapacityRemainPrecise": "100",
+		"CapacitySize": 500, "CapacityUsed": 50, "CycleCapacitySize": 120,
+	}
+	p, ok := acc.pack()
+	if !ok || p.cadence != "monthly" || p.limit != 100 || p.used != 0 || p.remaining != 100 || p.end.Format(time.DateTime) != end {
+		t.Fatalf("unexpected monthly package: %+v", p)
+	}
+	acc["CycleCapacityUsedPrecise"] = "6.54"
+	acc["CycleCapacityRemainPrecise"] = "93.46"
+	acc["CycleStartTime"] = "2026-12-25 00:00:00"
+	acc["DeductionEndTime"] = "2053778501"
+	p, ok = acc.pack()
+	if !ok || p.cadence != "weekly" || p.used != 6.54 || p.remaining != 93.46 {
+		t.Fatalf("weekly: %+v", p)
+	}
+	acc["DeductionEndTime"] = float64(p.end.UnixMilli())
+	if !billingTime(acc["DeductionEndTime"]).Equal(p.end) {
+		t.Fatal("numeric JSON milliseconds were not decoded")
+	}
+	acc["CapacitySizePrecise"] = "10.5"
+	acc["CapacityUsedPrecise"] = "10.5"
+	acc["CapacityRemainPrecise"] = "0"
+	acc["CapacityRemain"] = 5
+	p, ok = acc.pack()
+	if !ok || p.cadence != "bonus" || p.limit != 10.5 || p.remaining != 0 || p.used != 10.5 {
+		t.Fatalf("bonus: %+v", p)
+	}
+	if _, ok := (billingAccount{"CapacitySizePrecise": "NaN", "CapacityUsed": 0}).pack(); ok {
+		t.Fatal("invalid capacity reported as zero")
+	}
+	p, ok = (billingAccount{"CapacitySize": 100, "CapacityRemain": 0}).pack()
+	if !ok || p.used != 100 || p.remaining != 0 {
+		t.Fatalf("explicit zero: %+v", p)
+	}
+}
+
+func TestWorkBuddyCompletionTerminal(t *testing.T) {
+	for _, tc := range []struct{ delta, reason string }{
+		{`{"content":"hello"}`, "stop"},
+		{`{"tool_calls":[{"index":0,"function":{"name":"quote","arguments":"{}"}}]}`, "tool_calls"},
+	} {
+		raw := []byte(`data: {"id":"a","model":"b","created":10,"choices":[{"delta":` + tc.delta + `,"finish_reason":""}],"usage":{"total_tokens":3}}` + "\n\ndata: [DONE]\n\ndata: [DONE]\n\n")
+		p := &completionStream{}
+		frames, err := p.Feed(raw)
+		if err != nil || len(frames) != 2 || !strings.Contains(string(frames[0]), `"finish_reason":null`) || !strings.Contains(string(frames[1]), `"finish_reason":"`+tc.reason+`"`) || strings.Contains(string(frames[1]), `"usage"`) {
+			t.Fatalf("frames %s, %v", frames, err)
+		}
+		out, err := aggregateSSEChunks(raw, "fallback")
+		if err != nil || !strings.Contains(string(out), `"finish_reason":"`+tc.reason+`"`) || !strings.Contains(string(out), `"total_tokens":3`) {
+			t.Fatalf("aggregate %s, %v", out, err)
+		}
+	}
+	if _, err := aggregateSSEChunks([]byte("data: {\"choices\":[{\"delta\":{}}]}\n\nevent: error\ndata: [DONE]\n\n"), "test"); err == nil {
+		t.Fatal("error became success")
+	}
+}
+
 func TestCredentialRegionAndRefreshStorage(t *testing.T) {
 	raw := []byte(`{"type":"nexus","kind":"workbuddy-intl","refresh_token":"test-refresh","disabled":true,"priority":7,"note":"keep"}`)
 	cred, err := decodeCredential(raw)

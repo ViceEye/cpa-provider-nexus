@@ -70,7 +70,7 @@ body {
 }
 
 .page {
-  max-width: 1180px;
+  max-width: 1632px;
   margin: 0 auto;
   padding: 32px 28px 56px;
 }
@@ -493,170 +493,6 @@ body {
   overflow: hidden;
 }
 
-.health {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-.healthHead {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.healthLabel {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--text-tertiary);
-}
-
-.healthCounts {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 8px;
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
-.countOk,
-.countFail {
-  color: var(--text-quaternary);
-}
-
-.countLive.countOk {
-  color: var(--viz-success);
-}
-
-.countLive.countFail {
-  color: var(--viz-failure);
-}
-
-.statusBar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.statusBlocks {
-  display: flex;
-  gap: 2px;
-  flex: 1;
-  min-width: 0;
-}
-
-.statusBlockWrapper {
-  position: relative;
-  flex: 1 1 0;
-  min-width: 3px;
-}
-
-.statusBlock {
-  height: 14px;
-  border-radius: 2px;
-}
-
-.statusBlock-idle {
-  background: color-mix(in srgb, var(--text-quaternary) 26%, transparent);
-}
-
-.statusBlock-success {
-  background: var(--viz-success);
-}
-
-.statusBlock-failure {
-  background: var(--viz-failure);
-}
-
-.statusBlock-mixed {
-  background: var(--quota-medium-color);
-}
-
-.statusBlockActive .statusBlock {
-  outline: 1px solid var(--text-secondary);
-  outline-offset: 1px;
-}
-
-.statusTooltip {
-  position: absolute;
-  bottom: calc(100% + 8px);
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 20;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 150px;
-  padding: 8px 10px;
-  border-radius: 10px;
-  background: var(--floating-surface);
-  border: 1px solid var(--border-color);
-  box-shadow: var(--floating-shadow);
-  pointer-events: none;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  line-height: 1.5;
-}
-
-.statusTooltipLeft {
-  left: 0;
-  transform: none;
-}
-
-.statusTooltipRight {
-  left: auto;
-  right: 0;
-  transform: none;
-}
-
-.tooltipTime {
-  color: var(--text-tertiary);
-  letter-spacing: 0.03em;
-}
-
-.tooltipStats {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-  color: var(--text-secondary);
-}
-
-.tooltipSuccess {
-  color: var(--viz-success);
-}
-
-.tooltipFailure {
-  color: var(--viz-failure);
-}
-
-.statusRate {
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  font-weight: 650;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-quaternary);
-  min-width: 40px;
-  text-align: right;
-}
-
-.statusRateHigh {
-  color: var(--viz-success);
-}
-
-.statusRateMedium {
-  color: var(--quota-medium-color);
-}
-
-.statusRateLow {
-  color: var(--viz-failure);
-}
-
 .metaRow {
   display: flex;
   align-items: center;
@@ -1059,7 +895,9 @@ body {
   position: sticky;
   top: 0;
   z-index: 1;
-  padding-bottom: 2px;
+  padding: 18px 0;
+  align-items:center;
+  justify-content:flex-start;
   background: var(--floating-surface);
 }
 
@@ -1118,15 +956,11 @@ body {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  padding: 13px;
-  border: 1px solid var(--border-color);
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--bg-secondary) 58%, transparent);
 }
 
 .triggerFormGrid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
   gap: 12px;
 }
 
@@ -1190,7 +1024,8 @@ body {
 
 .quotaTriggerListHead {
   display: flex;
-  align-items: baseline;
+  align-items: center;
+  justify-content:space-between;
   gap: 8px;
   color: var(--text-primary);
   font-size: 13px;
@@ -2068,7 +1903,17 @@ body {
 .nx-progress {color:var(--nx-muted);margin-bottom:14px;font-size:13px}
 .nx-view {margin-left:auto;gap:3px}
 .nx-view [aria-pressed=true] {color:var(--text-primary);background:var(--nx-soft)}
-.grid {grid-template-columns:repeat(auto-fill,minmax(min(340px,100%),1fr))}
+.grid {grid-template-columns:repeat(4,minmax(0,1fr))}
+@media(max-width:1379px){.grid {grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:1049px){.grid {grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:709px){.grid {grid-template-columns:minmax(0,1fr)}}
+.head .nx-collapse {border:0;width:24px;height:24px;min-height:24px;flex:0 0 24px}
+.nx-collapse[aria-expanded=true] svg {transform:rotate(180deg)}
+.nx-quota.compact :is(.quotaItemFoot,.quotaReset,.codexPlanRow,.quotaHead,.quotaItem small),.nx-quota.compact>small {display:none}
+.nx-quota .nx-split b {white-space:nowrap}
+.nx-quota.compact .quotaBox {border:0;background:none;padding:0;gap:6px}
+.nx-loading {color:var(--nx-muted);font-size:12px}
+.nx-loading:after {content:'';display:block;background:var(--nx-soft);border-radius:5px;height:8px;margin:8px 0}
 .grid .card {min-width:0;overflow-wrap:anywhere}
 .quotaLookup {
   display:flex;align-items:center;justify-content:center;gap:6px;width:100%;
@@ -2098,10 +1943,26 @@ body {
   .nx-list .modelsPanel,.nx-list .reloginFlow,.nx-list .warning {grid-column:1/-1}
 }
 .quotaTriggerModalBackdrop {background:none;backdrop-filter:none;pointer-events:none}
-dialog.quotaTriggerModal {pointer-events:auto;inset:0 0 0 auto;box-sizing:border-box;width:min(680px,100%);max-width:100%;max-height:100dvh;height:100dvh;color:var(--nx-text);border-radius:0;padding:20px;box-shadow:var(--floating-shadow)}
+dialog.quotaTriggerModal {pointer-events:auto;inset:0;margin:auto;box-sizing:border-box;width:min(690px,100% - 24px);max-width:none;max-height:calc(100dvh - 40px);color:var(--nx-text);border-radius:14px;padding:0 20px 20px;box-shadow:var(--floating-shadow)}
+@media(max-width:1150px) {
+  .embedded dialog.quotaTriggerModal {inset:84px 0 0;max-height:calc(100dvh - 108px)}
+}
+.embedded .nx-heading {padding-right:clamp(0px,1020px - 50vw,215px)}
+@media(max-width:720px) {
+  .page.embedded {padding-top:86px}
+  .embedded .nx-heading {padding-right:0}
+}
 dialog::backdrop {background:#12192266}
-.nx-point {margin:10px 0;flex-wrap:wrap}
-.nx-point select {flex:1;max-width:100%}
+.nx-point {display:grid;grid-template-columns:110px minmax(0,1fr) 34px;margin-bottom:8px}
+.nx-point input,.nx-point select {width:100%;max-width:100%;font-size:13px}
+.nx-times .btn {width:100%}
+.nx-times .muted,.quotaTriggerFormActions .muted {font-size:12px}
+.nx-enable,.nx-plan-group {display:flex;align-items:center;gap:8px}
+.nx-enable input {accent-color:var(--primary-color);width:16px;height:16px;margin:0}
+.nx-plan-group {justify-content:space-between;margin-top:8px}
+.nx-plan-group .nx-plan-label {margin:0}
+.quotaTriggerRowActions[inert] {opacity:.5}
+.triggerMessage .btn {margin-left:8px}
 .nx-plan-label,.quotaTriggerRowMeta,.quotaTriggerRowStatus,.triggerField {overflow-wrap:anywhere;min-width:0}
 .nx-plan-label {font-size:14px;margin:12px 0 3px}
 .triggerField select,.triggerField input {min-width:0;max-width:100%}
@@ -2118,6 +1979,9 @@ dialog::backdrop {background:#12192266}
   .actionsMain {gap:4px}
   .toggleLabel {display:none}
   .actions {gap:6px}
-  dialog.quotaTriggerModal {padding:14px}
+  dialog.quotaTriggerModal {padding:0 14px 14px}
+  .nx-point {grid-template-columns:98px minmax(0,1fr) 32px;gap:5px}
+  .nx-point input,.nx-point select {padding:4px}
+  .quotaTriggerRowMain {max-width:100%}
   .quotaTriggerRowActions {flex-wrap:wrap}
 }

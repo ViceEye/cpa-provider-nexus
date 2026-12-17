@@ -192,8 +192,8 @@ test('multiple daily plans remain independent and protect against stale saves', 
     persistPlans(
       async () => next,
       () => assert.fail(),
-      fingerprint(plans),
-      next,
+      plans,
+      expandPlans(plans, { ...item, time: '10:00' }, [], plans[0].id),
     ),
     /其他页面/,
   );
@@ -201,10 +201,11 @@ test('multiple daily plans remain independent and protect against stale saves', 
     persistPlans(
       async () => plans,
       async () => {},
-      fingerprint(plans),
+      plans,
       next,
+      { pause: async () => {} },
     ),
-    /回读/,
+    /未能确认/,
   );
   let stored = plans;
   await persistPlans(
@@ -212,8 +213,121 @@ test('multiple daily plans remain independent and protect against stale saves', 
     async (value) => {
       stored = value;
     },
-    fingerprint(plans),
+    plans,
     next,
   );
   assert.equal(fingerprint(stored), fingerprint(next));
+});
+
+test('CPA delayed reconfiguration only writes once and preserves unrelated edits', async () => {
+  const row = {
+    provider: 'codex',
+    auth_index: 'one',
+    model: 'A',
+    time: '08:00',
+    timezone: 'UTC',
+    enabled: true,
+    id: 'a',
+  };
+  const other = { ...row, auth_index: 'two', id: 'b', enabled: false };
+  const before = [row, other];
+  const next = expandPlans(
+    before,
+    { ...row, time: '10:00' },
+    [{ time: '23:30', model: 'B' }],
+    'a',
+    () => 'c',
+  );
+  const current = [row, { ...other, time: '12:00' }];
+  let stored = current,
+    writes = 0,
+    reads = 0;
+  const read = async () => (++reads < 4 ? current : stored);
+  const result = await persistPlans(
+    read,
+    async (list) => {
+      writes++;
+      stored = list;
+    },
+    before,
+    next,
+    { readConfig: async () => stored, pause: async () => {} },
+  );
+  assert.equal(writes, 1);
+  assert.deepEqual(
+    result.map((s) => [s.id, s.time, s.enabled]),
+    [
+      ['a', '10:00', true],
+      ['b', '12:00', false],
+      ['c', '23:30', true],
+    ],
+  );
+  await persistPlans(read, () => assert.fail('duplicate patch'), before, next, {
+    readConfig: async () => stored,
+  });
+  await assert.rejects(
+    persistPlans(
+      async () => current,
+      () => assert.fail(),
+      before,
+      next,
+      { readConfig: async () => stored, pause: async () => {} },
+    ),
+    /配置已保存/,
+  );
+  await assert.rejects(
+    persistPlans(
+      async () => current,
+      () => assert.fail(),
+      before,
+      next,
+      { readConfig: async () => [...current, { ...row, id: 'x', time: '18:00' }] },
+    ),
+    /配置与调度器不同/,
+  );
+});
+
+test('removing the last schedule tolerates a transient reload and preserves genuine conflicts', async () => {
+  const original = {
+    id: 'first',
+    provider: 'antigravity',
+    auth_index: 'example',
+    model: 'test',
+    timezone: 'UTC',
+    time: '08:00',
+    enabled: false,
+  };
+  const legacy = {
+    ...original,
+    id: undefined,
+    timezone: undefined,
+    provider: 'google',
+    time: '8:00',
+  };
+  let reads = 0,
+    writes = 0;
+  const result = await persistPlans(
+    async () => {
+      if (++reads === 2) throw Object.assign(Error('reloading'), { status: 503 });
+      return reads < 3 ? [original] : [];
+    },
+    async (list) => {
+      writes++;
+      assert.deepEqual(list, []);
+    },
+    [original],
+    [],
+    { readConfig: async () => [legacy], pause: async () => {} },
+  );
+  assert.equal(writes, 1);
+  assert.deepEqual(result, []);
+  await assert.rejects(
+    persistPlans(
+      async () => [{ ...original, enabled: true }],
+      () => assert.fail(),
+      [original],
+      [],
+    ),
+    /其他页面/,
+  );
 });

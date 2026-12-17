@@ -80,11 +80,10 @@ func transformPayload(raw []byte, targetModel, region string) ([]byte, error) {
 	}
 
 	if region == RegionIntl {
-		// CodeBuddy Intl requires leading system prompt: "You are CodeBuddy Code."
-		// and user messages as typed blocks.
-		newMessages := []any{
-			map[string]any{"role": "system", "content": "You are CodeBuddy Code."},
-		}
+		// Intl accepts one leading system message and typed user blocks.
+		system := map[string]any{"role": "system", "content": "You are CodeBuddy Code."}
+		newMessages := []any{system}
+		var instructions []string
 		for _, rawMsg := range rawMessages {
 			msg, ok := rawMsg.(map[string]any)
 			if !ok {
@@ -92,6 +91,9 @@ func transformPayload(raw []byte, targetModel, region string) ([]byte, error) {
 			}
 			role, _ := msg["role"].(string)
 			if role == "system" || role == "developer" {
+				if text := flattenContent(msg["content"]); strings.TrimSpace(text) != "" {
+					instructions = append(instructions, text)
+				}
 				continue
 			}
 			if role == "user" {
@@ -106,6 +108,9 @@ func transformPayload(raw []byte, targetModel, region string) ([]byte, error) {
 				}
 			}
 			newMessages = append(newMessages, msg)
+		}
+		if len(instructions) > 0 {
+			system["content"] = strings.Join(instructions, "\n\n")
 		}
 		body["messages"] = newMessages
 	} else {

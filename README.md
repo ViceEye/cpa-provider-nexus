@@ -7,10 +7,20 @@ CLIProxyAPI. It connects multiple credential and model sources behind one CPA
 provider identity. The current release supports Kiro, Cline and WorkBuddy OAuth.
 
 The production runtime consists only of CLIProxyAPI and
-`cpa-provider-nexus-v0.11.1.so` (or `.dylib` on macOS, `.dll` on Windows). Kiro Gateway is the protocol reference and is not a
+`cpa-provider-nexus-v0.11.3.so` (or `.dylib` on macOS, `.dll` on Windows). Kiro Gateway is the protocol reference and is not a
 sidecar or runtime dependency.
 
 ## Current release
+
+### v0.11.3 · 2026-12-17
+
+- 修复 WorkBuddy 计费字段及秒/毫秒时间戳解析，分别展示周期包与赠送包的剩余积分、比例和截止日期。
+- 对照 9router v0.6.3（`44e0aa4`）更新 CodeBuddy 国内模型目录。国际版合并并保留客户端 system/developer 文本；流式输出在明确收到 `[DONE]` 且没有结束原因时补齐 `stop` 或 `tool_calls`。
+
+### v0.11.2 · 2026-12-17
+
+- 宽屏四列，卡片支持收起；请求记录显示 CPA 的累计计数和最近 20 个十分钟时段的成功率。
+- 唤醒计划按提供方和账户区分，列表与编辑分开；新建或编辑时可添加多个时间和模型。保存前核对 CPA 配置和运行状态，按 ID 合并独立变更。写入后只轮询调度器，超时提示重新核对，不重复提交。宿主未提供原子条件写入，跨设备同时编辑仍需避免。
 
 ### v0.11.1 · 2026-12-17
 
@@ -375,7 +385,7 @@ docker build --platform linux/amd64 --output type=local,dest=dist .
 The artifact is written to:
 
 ```text
-dist/linux/amd64/cpa-provider-nexus-v0.11.1.so
+dist/linux/amd64/cpa-provider-nexus-v0.11.3.so
 ```
 
 ## Install
@@ -385,11 +395,11 @@ subdirectory. Copy the versioned library using either layout:
 
 ```bash
 # Flat layout, such as the default /CLIProxyAPI/plugins mount:
-cp dist/linux/amd64/cpa-provider-nexus-v0.11.1.so plugins/
+cp dist/linux/amd64/cpa-provider-nexus-v0.11.3.so plugins/
 
 # Or platform-specific layout:
 mkdir -p plugins/linux/amd64
-cp dist/linux/amd64/cpa-provider-nexus-v0.11.1.so plugins/linux/amd64/
+cp dist/linux/amd64/cpa-provider-nexus-v0.11.3.so plugins/linux/amd64/
 ```
 
 Enable the plugin in `config.yaml`:
