@@ -40,11 +40,11 @@ def request_json(path: str, payload: dict[str, Any] | None = None, *, mock: bool
     return json.loads(request(path, payload, mock=mock))
 
 
-def management_json(path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+def management_json(path: str, payload: dict[str, Any] | None = None, *, method: str | None = None) -> dict[str, Any]:
     req = urllib.request.Request(
         CPA + path,
         headers={"Authorization": f"Bearer {MANAGEMENT_KEY}", "Content-Type": "application/json"},
-        method="GET" if payload is None else "POST",
+        method=method or ("GET" if payload is None else "POST"),
         data=None if payload is None else json.dumps(payload).encode(),
     )
     try:
@@ -192,6 +192,20 @@ def main() -> None:
         assert credits["current_usage"] == 25.5, credits
         assert credits["remaining"] == 74.5, credits
         assert credits["usage_percent"] == 25.5, credits
+
+    account = next(a for a in quota["accounts"] if a["label"] == "Kiro Fake Account A")
+    target = {"name": account["name"], "auth_index": account["auth_index"]}
+    status_path = "/v0/management/auth-files/status"
+    management_json(status_path, {**target, "disabled": True}, method="PATCH")
+    try:
+        for selection in [{"auth_index": target["auth_index"]}, {}]:
+            result = management_json(quota_path, selection)
+            selected = next(a for a in result["accounts"] if a["auth_index"] == target["auth_index"])
+            assert selected["status"] == "ok" and selected["usage"] == account["usage"]
+            files = management_json("/v0/management/auth-files")["files"]
+            assert next(f for f in files if f["auth_index"] == target["auth_index"])["disabled"]
+    finally:
+        management_json(status_path, {**target, "disabled": False}, method="PATCH")
 
     control([])
     completion = json.loads(chat("nexus/fixture-model"))

@@ -18,7 +18,7 @@ export function AccountActions({ login }) {
   );
 }
 
-export function Access({ title, check, children }) {
+export function Access({ title, check, logo, children }) {
   const scope = instance();
   const [login, setLogin] = useState(null);
   const [secret, setSecret] = useState('');
@@ -120,8 +120,10 @@ export function Access({ title, check, children }) {
         children(login)
       ) : (
         <main className="nx-access">
-          <KeyRound size={24} />
-          <h1>{title}</h1>
+          <header className="nx-heading">
+            {logo ? <img src={logo} alt="" /> : <KeyRound size={28} />}
+            <h1>{title}</h1>
+          </header>
           <form
             onSubmit={(e) => {
               e.preventDefault();

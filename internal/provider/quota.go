@@ -10,6 +10,7 @@ import (
 
 	"github.com/ViceEye/cpa-provider-nexus/internal/cline"
 	"github.com/ViceEye/cpa-provider-nexus/internal/jsonx"
+	"github.com/ViceEye/cpa-provider-nexus/internal/pluginrpc"
 	"github.com/ViceEye/cpa-provider-nexus/internal/workbuddy"
 )
 
@@ -370,7 +371,7 @@ func loadSelectedQuotas(callbackID, selected string) ([]quotaAccount, error) {
 		isNexus := strings.EqualFold(entry.Provider, providerID) || strings.EqualFold(entry.Type, providerID)
 		isCline := strings.EqualFold(entry.Provider, cline.TypeMarker) || strings.EqualFold(entry.Type, cline.TypeMarker)
 		isWorkBuddy := strings.EqualFold(entry.Provider, workbuddy.TypeMarker) || strings.EqualFold(entry.Type, workbuddy.TypeMarker)
-		if entry.Disabled || (!isNexus && !isCline && !isWorkBuddy) {
+		if !isNexus && !isCline && !isWorkBuddy {
 			continue
 		}
 		account := quotaAccount{AuthIndex: entry.AuthIndex, Name: entry.Name, Label: entry.Label, Status: "error"}
@@ -379,65 +380,47 @@ func loadSelectedQuotas(callbackID, selected string) ([]quotaAccount, error) {
 			accounts = append(accounts, account)
 			continue
 		}
-		// Cline credentials multiplex through this plugin — route their quota
-		// to the cline protocol layer.
+		// Quota reads are independent of inference and wake-up eligibility.
 		auth, errRead := quotaCredential(entry.AuthIndex)
 		if errRead != nil {
 			account.Error = errRead.Error()
 			accounts = append(accounts, account)
 			continue
 		}
-		storageJSON, typeMarker := string(auth.JSON), credentialTypeMarker(auth.JSON)
-		if typeMarker == cline.TypeMarker {
+		conn := pluginrpc.QuotaCredential{StorageJSON: auth.JSON, AuthIndex: entry.AuthIndex, Name: auth.Name, Disabled: entry.Disabled, HostCallbackID: callbackID}
+		typeMarker := credentialTypeMarker(auth.JSON)
+		if typeMarker == cline.TypeMarker || typeMarker == workbuddy.TypeMarker {
 			raw := mustJSON(map[string]any{
-				"Body":           mustJSON(map[string]any{"StorageJSON": []byte(storageJSON), "auth_index": entry.AuthIndex, "host_callback_id": callbackID}),
+				"Body":           mustJSON(conn),
 				"HostCallbackID": callbackID,
 			})
-			clineRaw, errUsage := cline.Usage(raw)
+			usage := cline.Usage
+			if typeMarker == workbuddy.TypeMarker {
+				usage = workbuddy.Usage
+			}
+			result, errUsage := usage(raw)
 			if errUsage != nil {
 				account.Error = errUsage.Error()
 				accounts = append(accounts, account)
 				continue
 			}
-			clineAccounts, errCline := parseClineUsageEnvelope(clineRaw)
-			if errCline != nil {
-				account.Error = errCline.Error()
-			} else if len(clineAccounts) == 1 {
-				account = clineAccounts[0]
+			items, errDecode := parseClineUsageEnvelope(result)
+			if errDecode != nil {
+				account.Error = errDecode.Error()
+			} else if len(items) == 1 {
+				account = items[0]
 				account.AuthIndex = entry.AuthIndex
 				account.Name = entry.Name
-				account.ModelQuotas = clineModelQuotas(storageJSON)
+				if typeMarker == cline.TypeMarker {
+					account.ModelQuotas = clineModelQuotas(string(auth.JSON))
+				}
 			} else {
-				account.Error = "cline quota returned no account"
+				account.Error = typeMarker + " quota returned no account"
 			}
 			accounts = append(accounts, account)
 			continue
 		}
-		if typeMarker == workbuddy.TypeMarker {
-			raw := mustJSON(map[string]any{
-				"Body":           mustJSON(map[string]any{"StorageJSON": []byte(storageJSON), "name": entry.Name, "auth_index": entry.AuthIndex, "host_callback_id": callbackID}),
-				"HostCallbackID": callbackID,
-			})
-			wbRaw, errUsage := workbuddy.Usage(raw)
-			if errUsage != nil {
-				account.Error = errUsage.Error()
-				accounts = append(accounts, account)
-				continue
-			}
-			wbAccounts, errWb := parseClineUsageEnvelope(wbRaw)
-			if errWb != nil {
-				account.Error = errWb.Error()
-			} else if len(wbAccounts) == 1 {
-				account = wbAccounts[0]
-				account.AuthIndex = entry.AuthIndex
-				account.Name = entry.Name
-			} else {
-				account.Error = "workbuddy quota returned no account"
-			}
-			accounts = append(accounts, account)
-			continue
-		}
-		if errLoad := queryKiroQuota(&account, callbackID, auth); errLoad != nil {
+		if errLoad := queryKiroQuota(&account, conn); errLoad != nil {
 			account.Error = errLoad.Error()
 		} else {
 			account.Status = "ok"
@@ -464,14 +447,15 @@ func loadKiroQuotaAccount(account *quotaAccount, callbackID string) error {
 	if err != nil {
 		return err
 	}
-	return queryKiroQuota(account, callbackID, auth)
+	return queryKiroQuota(account, pluginrpc.QuotaCredential{StorageJSON: auth.JSON, AuthIndex: auth.AuthIndex, Name: auth.Name, HostCallbackID: callbackID})
 }
 
-func queryKiroQuota(account *quotaAccount, callbackID string, auth hostAuthGetResponse) error {
-	if auth.AuthIndex != account.AuthIndex || credentialTypeMarker(auth.JSON) != providerID {
+func queryKiroQuota(account *quotaAccount, auth pluginrpc.QuotaCredential) error {
+	callbackID := auth.HostCallbackID
+	if auth.AuthIndex != account.AuthIndex || credentialTypeMarker(auth.StorageJSON) != providerID {
 		return fmt.Errorf("quota credential mismatch")
 	}
-	cred, errCredential := decodeCredential(auth.JSON)
+	cred, errCredential := decodeCredential(auth.StorageJSON)
 	if errCredential != nil {
 		return errCredential
 	}
@@ -489,7 +473,7 @@ func queryKiroQuota(account *quotaAccount, callbackID string, auth hostAuthGetRe
 			return errRefresh
 		}
 		cred = refreshed
-		persistCredentialByNameBestEffort(auth.Name, cred)
+		auth.SaveRefresh(callHostCall, cred)
 	}
 	withProfile, discovered, errProfile := ensureProfileARN(cred, callbackID)
 	if errProfile != nil {
@@ -497,7 +481,7 @@ func queryKiroQuota(account *quotaAccount, callbackID string, auth hostAuthGetRe
 	}
 	cred = withProfile
 	if discovered {
-		persistCredentialByNameBestEffort(auth.Name, cred)
+		auth.SaveRefresh(callHostCall, cred)
 	}
 	resp, errHTTP := callKiroUsageLimits(cred, callbackID, loadedConfig().UsageURL)
 	if errHTTP != nil {

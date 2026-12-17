@@ -59,7 +59,7 @@ const TYPE_COLORS = {
 const normalizeKey = (v) => String(v || '').trim().toLowerCase();
 const typeColor = (key) => TYPE_COLORS[key] || TYPE_COLORS.unknown;
 const iconFor = (key) => ICONS[key] || null;
-const typeLabel = (key) => (key ? key.charAt(0).toUpperCase() + key.slice(1) : 'Unknown');
+const typeLabel = (key) => ({workbuddy:'WorkBuddy',xai:'xAI'}[key] || (key ? key.charAt(0).toUpperCase() + key.slice(1) : 'Unknown'));
 const esc = (v) => String(v ?? '');
 
 function OAuthLoginIcon({ size = 22 }) {
@@ -88,45 +88,6 @@ function BackIcon({ size = 16 }) {
       <path d="m12 19-7-7 7-7" />
     </svg>
   );
-}
-
-function syncCPAFrameBackground() {
-  if (window.parent === window || !window.frameElement) return;
-  try {
-    const parentRoot = window.parent.document.documentElement;
-    const parentStyles = window.parent.getComputedStyle(parentRoot);
-    const background =
-      parentStyles.getPropertyValue('--bg-secondary').trim() ||
-      window.parent.getComputedStyle(window.parent.document.body).backgroundColor;
-    if (!background) return;
-
-    window.frameElement.style.background = background;
-    let hostElement = window.frameElement.parentElement;
-    while (hostElement) {
-      hostElement.style.background = background;
-      if (hostElement.tagName === 'MAIN') break;
-      hostElement = hostElement.parentElement;
-    }
-  } catch {
-    // Cross-origin embedding: the iframe shell remains host-controlled.
-  }
-}
-
-function syncCPATheme() {
-  const root = document.documentElement;
-  const systemTheme = window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'white';
-  let theme = systemTheme;
-  try {
-    if (window.parent !== window) {
-      const hostTheme = window.parent.document.documentElement.getAttribute('data-theme');
-      theme = hostTheme === 'dark' ? 'dark' : 'white';
-    }
-  } catch {
-    // Cross-origin embedding: keep the system theme fallback.
-  }
-  syncCPAFrameBackground();
-  root.setAttribute('data-cpa-theme', theme);
-  return theme;
 }
 
 async function request(path, key, options = {}) {
@@ -1207,7 +1168,7 @@ function Card({ file, mgmtKey, onChanged, result, refresh, planCount, onOpenQuot
   const isKiro = providerKey === 'kiro';
   const isCline = providerKey === 'cline';
   const quota = result?.data;
-  const signals = observed(file);
+  const observation = quota ? null : observed(file);
   const isAntigravity = providerKey === 'antigravity';
   const isCodex = providerKey === 'codex';
   const avatarStyle = { backgroundColor: color.bg, color: color.text, ...(color.border ? { border: color.border } : {}) };
@@ -1424,9 +1385,12 @@ function Card({ file, mgmtKey, onChanged, result, refresh, planCount, onOpenQuot
           result.source==='nexus' ? (isCline ? <ClineQuotaSection account={quota} brandIcon={icon}/> : <QuotaSection account={quota} brandIcon={icon}/>) :
           <GenericQuota data={quota}/>) :
           isCline && displayedClineQuota ? <ClineQuotaSection account={displayedClineQuota} brandIcon={icon}/> :
-          signals.length ? signals.map((s,i)=><div key={i} className="quotaMeta">最近观测 · {s.label} {s.value} {s.time && formatDate(s.time)}</div>) :
-          <div className="quotaMeta">{file.canRefresh ? '额度未查询' : '暂无主动额度接口'}</div>}
-        {result?.updated && <small className="muted">{result.source} · 更新于 {formatDate(result.updated)}</small>}
+          observation?.windows.length || observation?.metrics.length ? <GenericQuota data={observation}/> :
+          file.canRefresh ? <button className="quotaLookup" disabled={result?.loading} onClick={()=>refresh(file,true)}>
+            <RefreshCw size={14} className={result?.loading?'spinning':''}/>{result?.loading?'正在查询额度':'点击此处刷新额度'}
+          </button> : <div className="quotaMeta">暂无主动额度接口</div>}
+        {observation && <small className="muted">最近观测{observation.model && ` · ${observation.model}`}{observation.time && ` · ${formatDate(observation.time)}`}</small>}
+        {result?.updated && <small className="muted">更新于 {formatDate(result.updated)}</small>}
         {result?.error && <div className="quotaError">{quota?'数据已过期 · ':''}{result.error}</div>}
       </div>
       {models && (
@@ -1462,7 +1426,7 @@ function Card({ file, mgmtKey, onChanged, result, refresh, planCount, onOpenQuot
             className="btn iconButton"
             onClick={() => refresh(file,true)}
             title="刷新额度"
-            disabled={result?.loading || disabled || !file.canRefresh}
+            disabled={result?.loading || !file.canRefresh}
           ><RefreshCw size={15} className={result?.loading?'spinning':''}/></button>
           <details className="nx-more" onKeyDown={e=>{if(e.key==='Escape')e.currentTarget.open=false}}
             onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))e.currentTarget.open=false}}>
@@ -2309,30 +2273,6 @@ function App({ login: key }) {
   const [quotaTriggerOpen, setQuotaTriggerOpen] = useState(false);
   const [quotaTriggerTarget, setQuotaTriggerTarget] = useState('');
 
-  useEffect(() => {
-    syncCPATheme();
-    const mediaQuery = window.matchMedia?.('(prefers-color-scheme: dark)');
-    const mediaListener = () => {
-      if (window.parent === window) syncCPATheme();
-    };
-    mediaQuery?.addEventListener('change', mediaListener);
-
-    let observer;
-    try {
-      if (window.parent !== window) {
-        observer = new MutationObserver(syncCPATheme);
-        observer.observe(window.parent.document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-      }
-    } catch {
-      // Cross-origin embedding: observer is unavailable.
-    }
-
-    return () => {
-      mediaQuery?.removeEventListener('change', mediaListener);
-      observer?.disconnect();
-    };
-  }, []);
-
   const openQuotaTrigger = useCallback((authIndex = '') => {
     setQuotaTriggerTarget(authIndex);
     setQuotaTriggerOpen(true);
@@ -2351,7 +2291,9 @@ function App({ login: key }) {
         request('/quota-triggers',key).catch(()=>null),
       ]);
       if(current!==generation.current || key.signal.aborted)return;
-      setFiles(normalizeAuthFiles(af.files || [],extra?.credentials,registry?.providers));
+      const next=normalizeAuthFiles(af.files || [],extra?.credentials,registry?.providers);
+      setFiles(next);
+      setFilter(old=>next.some(f=>f.provider===old)?old:'all');
       setPlans(triggers?.schedules ?? []);
     } catch (e) {
       if(current===generation.current)setError(e.message);
@@ -2374,9 +2316,10 @@ function App({ login: key }) {
 
   return (
     <div className="page">
-      <div className="pageTitleRow">
-        <img src={nexusIcon} alt="" className="pageTitleIcon" />
-        <h1 className="pageTitle">Nexus Console</h1>
+      <div className="nx-kicker">CLI Proxy API · Plugin Resource</div>
+      <div className="nx-heading">
+        <img src={nexusIcon} alt="" />
+        <h1>Nexus Console</h1>
         <AccountActions login={key} />
       </div>
 
@@ -2385,21 +2328,20 @@ function App({ login: key }) {
         <OAuthProviderPage mgmtKey={key} onChanged={load} onBack={() => setOauthPageOpen(false)} />
       ) : (
         <>
-      <section className="toolbar">
+      <section className="panel toolbar">
         <div>
           <h2>认证文件</h2>
           <span className="muted">{files.length} 个凭证 · {enabled} 个启用</span>
         </div>
         <div className="toolbarActions">
-          <button className="btn btnPrimary" onClick={()=>setOauthPageOpen(true)}><Plus size={15}/>添加账户</button>
+          <button className="btn" onClick={()=>setOauthPageOpen(true)}><Plus size={15}/>添加账户</button>
           <button className="btn" onClick={() => openQuotaTrigger()} disabled={!key} title="设置每日 Quota 唤醒计划">
             <ClockIcon />
             <span>Quota 计划</span>
           </button>
-          <button className="btn" onClick={load} disabled={loading} title="重新拉取凭证列表">
+          <button className="btn btnPrimary" onClick={load} disabled={loading} title="重新拉取凭证列表">
             {loading ? '刷新中…' : '刷新列表'}
           </button>
-          <button className="btn" disabled={refreshing || !files.length} onClick={()=>scheduler.batch(files,setProgress)}><RefreshCw size={15}/>刷新全部额度</button>
         </div>
       </section>
 
@@ -2413,12 +2355,14 @@ function App({ login: key }) {
         />
       )}
 
+      <div className="nx-tabs">
+        <div role="group" aria-label="提供方">
+          {['all',...new Set(files.map(f=>f.provider))].map(p=><button key={p} aria-pressed={filter===p} onClick={()=>setFilter(p)}>{p==='all'?'全部':typeLabel(p)}</button>)}
+        </div>
+        <button className="refreshAllBtn" disabled={refreshing || !files.length} onClick={()=>scheduler.batch(files,setProgress)}><RefreshCw size={15} className={refreshing?'spinning':''}/>刷新全部额度</button>
+      </div>
       <div className="nx-filters">
         <input type="search" aria-label="搜索账户" placeholder="搜索账户、文件或提供方" value={query} onChange={e=>setQuery(e.target.value)}/>
-        <select aria-label="提供方" value={filter} onChange={e=>setFilter(e.target.value)}>
-          <option value="all">全部提供方</option>
-          {[...new Set(files.map(f=>f.provider))].sort().map(p=><option key={p} value={p}>{typeLabel(p)}</option>)}
-        </select>
         <select aria-label="状态筛选" value={state} onChange={e=>setState(e.target.value)}>
           <option value="all">全部状态</option><option value="enabled">已启用</option><option value="disabled">已停用</option><option value="error">异常</option>
         </select>
@@ -2450,5 +2394,5 @@ function App({ login: key }) {
 }
 
 createRoot(document.getElementById('root')).render(
-  <Access title="Nexus Console" check={`${MGMT}/auth-files`}>{login => <App login={login} />}</Access>
+  <Access title="Nexus Console" logo={nexusIcon} check={`${MGMT}/auth-files`}>{login => <App login={login} />}</Access>
 );

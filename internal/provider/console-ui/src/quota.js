@@ -67,21 +67,60 @@ export function standardQuota(payload) {
 }
 
 export function observed(file) {
-  const output = [];
-  for (const [model, bucket] of [
-    ['账户', file.quota],
-    ...Object.entries(file.model_quotas || {}),
-  ]) {
-    for (const [name, value] of Object.entries(bucket?.signals || {})) {
-      if (typeof value !== 'string' && typeof value !== 'number') continue;
-      output.push({
-        label: `${model} · ${name}`,
-        value: String(value).slice(0, 100),
-        time: bucket.observed_at,
-      });
+  // Prefer one account snapshot. Model observations often repeat the same
+  // headers and must never be mixed across timestamps or shown as raw text.
+  const candidates = [
+    ['', file.quota],
+    ...Object.entries(file.model_quotas || {}).sort(
+      ([, a], [, b]) => (Date.parse(b?.observed_at) || 0) - (Date.parse(a?.observed_at) || 0),
+    ),
+  ];
+  let fallback = null;
+  for (const [model, bucket] of candidates) {
+    const entries = Object.entries(bucket?.signals || {});
+    if (!entries.length) continue;
+    const signals = Object.fromEntries(entries.map(([name, value]) => [normalized(name), value]));
+    const windows = [];
+    const metrics = [];
+    const time = bucket.observed_at;
+    if (file.provider === 'codex') {
+      for (const prefix of ['primary', 'secondary']) {
+        const get = (key) => number(signals[`x-codex-${prefix}-${key}`]);
+        const remaining = pct(get('used-percent'));
+        if (remaining == null) continue;
+        const minutes = get('window-minutes');
+        const label =
+          minutes === 10080
+            ? '每周'
+            : minutes > 0
+              ? minutes % 60 === 0
+                ? `${minutes / 60} 小时`
+                : `${minutes} 分钟`
+              : prefix === 'primary'
+                ? '主窗口'
+                : '次窗口';
+        const epoch = get('reset-at');
+        const seconds = get('reset-after-seconds');
+        const reset =
+          epoch > 0
+            ? epoch < 1e12
+              ? epoch * 1000
+              : epoch
+            : seconds != null && seconds >= 0 && Number.isFinite(Date.parse(time))
+              ? Date.parse(time) + seconds * 1000
+              : null;
+        windows.push({ label, remaining, reset });
+      }
     }
+    const left = number(
+      signals.remaining ?? signals.left ?? signals['x-ratelimit-remaining-requests'],
+    );
+    if (left != null && !windows.length) metrics.push({ label: '剩余', value: left, unit: '' });
+    const summary = { model, time, windows, metrics };
+    if (windows.length || metrics.length) return summary;
+    if (!fallback && time) fallback = summary;
   }
-  return output;
+  return fallback;
 }
 
 export function claudeQuota(data, profile = {}) {
@@ -299,7 +338,7 @@ export function quotaScheduler(fetchOne, publish, signal, now = Date.now) {
   function refresh(file, force = false) {
     const id = identity(file),
       old = cache.get(id);
-    if (file.disabled || !file.canRefresh || signal.aborted) return Promise.resolve('skipped');
+    if (!file.canRefresh || signal.aborted) return Promise.resolve('skipped');
     if (pending.has(id)) return pending.get(id);
     if (!force && old?.updated && !old.error && now() - old.updated < 60000)
       return Promise.resolve('success');

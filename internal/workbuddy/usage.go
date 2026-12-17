@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/ViceEye/cpa-provider-nexus/internal/pluginrpc"
 )
 
 type billingAccount struct {
@@ -84,12 +86,7 @@ func Usage(raw []byte) ([]byte, error) {
 	_ = json.Unmarshal(raw, &req)
 	callbackID := req.HostCallbackID
 
-	conn := struct {
-		StorageJSON    []byte `json:"StorageJSON"`
-		AuthIndex      string `json:"auth_index"`
-		Name           string `json:"name"`
-		HostCallbackID string `json:"host_callback_id"`
-	}{}
+	var conn pluginrpc.QuotaCredential
 	_ = json.Unmarshal(req.Body, &conn)
 	if callbackID == "" {
 		callbackID = conn.HostCallbackID
@@ -110,7 +107,7 @@ func Usage(raw []byte) ([]byte, error) {
 			}), nil
 		}
 		cred = refreshed
-		persistCredentialBestEffort(conn.Name, cred)
+		conn.SaveRefresh(callHost, cred)
 	}
 
 	usageURL := CNUsageURL
@@ -138,7 +135,7 @@ func Usage(raw []byte) ([]byte, error) {
 			return managementJSON(http.StatusOK, map[string]any{"accounts": []map[string]any{{"status": "error", "error": errRefresh.Error()}}}), nil
 		}
 		cred = refreshed
-		persistCredentialBestEffort(conn.Name, cred)
+		conn.SaveRefresh(callHost, cred)
 		resp, err = hostHTTP(hostHTTPRequest{HostCallbackID: callbackID, Method: http.MethodPost, URL: usageURL, Headers: buildWorkBuddyHeaders(cred, false), Body: []byte("{}")})
 		if err != nil {
 			return managementJSON(http.StatusOK, map[string]any{"accounts": []map[string]any{{"status": "error", "error": "WorkBuddy usage retry failed"}}}), nil

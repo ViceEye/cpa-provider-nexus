@@ -1,11 +1,4 @@
-/* ===== Console theme tokens =====
-   :root intentionally omits color tokens. The flash-fix script in
-   vite.config.js stamps data-cpa-theme on <html> before first paint;
-   [data-cpa-theme=dark|white] blocks below then supply every color. If
-   the script never runs, the html:not([data-cpa-theme]){visibility:hidden}
-   guard keeps the iframe blank instead of flashing a wrong default color.
-   The <noscript> block at the bottom of the file re-enables the page when
-   JS is off. */
+/* CPA base palettes and login layout live in nexus.css. */
 :root {
   --bg-hover: var(--bg-tertiary);
   --floating-shadow: 0 12px 26px rgba(0, 0, 0, 0.14);
@@ -38,43 +31,10 @@
   --font-mono: ui-monospace, 'SF Mono', 'Cascadia Mono', 'JetBrains Mono', 'Fira Code', Menlo, Consolas, 'Liberation Mono', monospace;
 }
 
-[data-cpa-theme='white'] {
-  --bg-secondary: #ffffff;
-  --bg-primary: #ffffff;
-  --bg-tertiary: #f3f4f6;
-  --floating-surface: #ffffff;
-  --floating-shadow: 0 12px 26px rgba(0, 0, 0, 0.14);
-  --text-primary: #202124;
-  --text-secondary: #5f6368;
-  --text-tertiary: #80868b;
-  --text-quaternary: #aeb4ba;
-  --border-color: #e5e7eb;
-  --border-primary: #d1d5db;
-  --border-hover: #c4c9cf;
-  --primary-color: #6b7280;
-  --primary-hover: #4b5563;
-  --primary-active: #374151;
-  --primary-contrast: #ffffff;
-}
-
-[data-cpa-theme='dark'] {
-  --bg-secondary: #151412;
-  --bg-primary: #1c1a18;
-  --bg-tertiary: #282522;
-  --bg-hover: var(--bg-tertiary);
-  --floating-surface: #211f1c;
+[data-theme='dark'] {
   --floating-shadow: 0 12px 26px rgba(0, 0, 0, 0.36);
-  --text-primary: #f2f0eb;
-  --text-secondary: #c5c0b8;
-  --text-tertiary: #969089;
-  --text-quaternary: #6e6962;
-  --border-color: #393530;
-  --border-primary: #4b4640;
-  --border-hover: #625b53;
-  --primary-color: #aaa39a;
-  --primary-hover: #c4bdb4;
-  --primary-active: #d8d1c7;
-  --primary-contrast: #1a1816;
+  --warning-text: #f1b0a6;
+  --quota-medium-color: #ffd862;
   --success-badge-bg: rgba(16, 185, 129, 0.16);
   --success-badge-text: #6ee7b7;
   --success-badge-border: rgba(110, 231, 183, 0.45);
@@ -98,14 +58,6 @@ html {
 body {
   min-width: 0;
   overflow-x: hidden;
-}
-
-/* Keep the page hidden until the flash-fix script stamps
-   data-cpa-theme on <html>. Without this guard the first frame would
-   render with no theme tokens, falling back to the browser default
-   (typically white) and flashing the wrong color. */
-html:not([data-cpa-theme]) {
-  visibility: hidden;
 }
 
 body {
@@ -2102,32 +2054,10 @@ body {
 }
 
 
-/* No-JS fallback: the visibility:hidden guard above would leave the page
-   blank forever when JavaScript is disabled. */
-noscript {
-  display: block;
-  padding: 24px;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Helvetica Neue', sans-serif;
-  color: #1f2328;
-}
-
-html:not([data-cpa-theme]) noscript {
-  visibility: visible;
-}
-
-html:root {
-  --bg-primary:var(--nx-bg); --bg-secondary:var(--nx-bg); --bg-tertiary:var(--nx-soft);
-  --text-primary:var(--nx-text); --text-secondary:var(--nx-muted); --text-tertiary:var(--nx-muted);
-  --border-color:var(--nx-line); --border-primary:var(--nx-line); --floating-surface:var(--nx-bg);
-  --primary-color:var(--nx-accent); --primary-hover:#155d53; --primary-contrast:#fff;
-  --success-color:var(--nx-ok); --danger-color:var(--nx-bad); --error-color:var(--nx-bad);
-}
-.page {max-width:1320px;padding:26px 28px 48px}
-.pageTitle {font-size:22px;letter-spacing:0;margin-right:auto}
-.pageTitleRow,.toolbar,.toolbarActions,.nx-filters,.nx-progress,.nx-split,.actions {flex-wrap:wrap}
+.toolbar,.toolbarActions,.nx-filters,.nx-progress,.nx-split,.actions {flex-wrap:wrap}
 .toolbarActions {flex-shrink:1}
 .nx-filters,.nx-view,.nx-progress,.nx-split,.nx-point {display:flex;align-items:center;gap:8px}
-.nx-filters {padding:12px 0;border-top:1px solid var(--nx-line);margin-bottom:6px}
+.nx-filters {margin-bottom:16px}
 .nx-filters input,.nx-filters select,.nx-point input,.nx-point select {
   border:1px solid var(--nx-line);border-radius:6px;min-height:36px;min-width:0;
   background:var(--nx-bg);color:var(--nx-text);padding:6px 10px;font:inherit
@@ -2137,17 +2067,23 @@ html:root {
 .nx-split,.nx-progress {justify-content:space-between;overflow-wrap:anywhere}
 .nx-progress {color:var(--nx-muted);margin-bottom:14px;font-size:13px}
 .nx-view {margin-left:auto;gap:3px}
-.nx-view [aria-pressed=true] {color:var(--nx-ok);background:var(--nx-soft)}
-.grid {grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr));gap:14px}
-.grid .card {border-radius:8px;min-width:0;gap:10px;overflow-wrap:anywhere;background:var(--nx-bg)}
-.grid .card:hover {box-shadow:none;transform:none}
+.nx-view [aria-pressed=true] {color:var(--text-primary);background:var(--nx-soft)}
+.grid {grid-template-columns:repeat(auto-fill,minmax(min(340px,100%),1fr))}
+.grid .card {min-width:0;overflow-wrap:anywhere}
+.quotaLookup {
+  display:flex;align-items:center;justify-content:center;gap:6px;width:100%;
+  border:1px dashed var(--border-primary);border-radius:10px;padding:14px 8px;
+  background:transparent;color:var(--text-secondary);font:inherit;cursor:pointer;
+}
+.quotaLookup:hover {background:var(--bg-hover);color:var(--text-primary)}
+.nx-quota > small {display:block;margin-top:5px;font-size:11px}
 .card:has(details[open]) {z-index:2}
-.page .btn,.panel {border-radius:6px}
-.page .btn {display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:34px}
+.page .btn {display:inline-flex;align-items:center;justify-content:center;gap:6px}
+.actionsMain>.btn:not(.iconButton) {height:30px;padding:0 10px;font-size:13px}
 .nx-quota {font-size:13px;min-width:0}
 .nx-quota .quotaBar i {display:block;height:100%}
 .nx-more {position:relative}
-.nx-more summary {display:grid;place-items:center;width:32px;height:34px;cursor:pointer;border:1px solid var(--nx-line);border-radius:6px}
+.nx-more summary {display:grid;place-items:center;width:30px;height:30px;cursor:pointer;border:1px solid var(--nx-line);border-radius:8px}
 .nx-more>div {display:grid;gap:4px;position:absolute;bottom:40px;right:0;z-index:3;min-width:150px;padding:6px;background:var(--nx-bg);border:1px solid var(--nx-line);border-radius:6px;box-shadow:var(--floating-shadow)}
 .nx-more .btn {justify-content:flex-start;border:0}
 .grid.nx-list {grid-template-columns:minmax(0,1fr);gap:0;border-top:1px solid var(--nx-line)}
@@ -2170,15 +2106,13 @@ dialog::backdrop {background:#12192266}
 .nx-plan-label {font-size:14px;margin:12px 0 3px}
 .triggerField select,.triggerField input {min-width:0;max-width:100%}
 @media(max-width:700px) {
-  .page {padding:16px}
-  .pageTitleRow {gap:6px;margin-bottom:14px}
-  .pageTitleIcon {width:32px;height:32px}
-  .pageTitle {font-size:19px}
+  .refreshAllBtn {padding:10px 12px;font-size:12px;flex:none}
   .nx-filters {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
   .nx-filters input {grid-column:1/-1}
   .nx-filters select {max-width:100%}
   .nx-view {margin-left:0}
-  .toolbarActions {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
+  .toolbarActions {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:100%}
+  .toolbarActions .btn {padding:8px 2px;font-size:12px;gap:3px}
   .nx-filters .btn {font-size:12px;padding:6px}
   .grid .card {padding:12px}
   .actionsMain {gap:4px}

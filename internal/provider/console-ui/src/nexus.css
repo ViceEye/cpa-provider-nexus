@@ -1,45 +1,178 @@
-:root {
-  --nx-bg: #fff;
-  --nx-soft: #f5f7f9;
-  --nx-text: #202832;
-  --nx-muted: #626e7c;
-  --nx-line: #dce2e8;
-  --nx-accent: #176e62;
-  --nx-ok: #16825f;
-  --nx-bad: #bb404b;
-  --nx-warn: #a56913;
-  --nx-font: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+/* Match the three CPA palettes, including its attribute-less light theme. */
+html:root {
+  color-scheme: light;
+  --bg-secondary: #fff;
+  --bg-primary: #fff;
+  --bg-tertiary: #f6f6f6;
+  --bg-hover: var(--bg-tertiary);
+  --floating-surface: #fff;
+  --text-primary: #2d2a26;
+  --text-secondary: #6d6760;
+  --text-tertiary: #a29c95;
+  --text-quaternary: #c0bab3;
+  --border-color: #e5e5e5;
+  --border-primary: #d9d9d9;
+  --border-hover: #ccc;
+  --primary-color: #8b8680;
+  --primary-hover: #7f7a74;
+  --primary-active: #726d67;
+  --primary-contrast: #fff;
+  --nx-bg: var(--bg-secondary);
+  --nx-soft: var(--bg-tertiary);
+  --nx-text: var(--text-primary);
+  --nx-muted: var(--text-secondary);
+  --nx-line: var(--border-color);
+  --nx-accent: var(--primary-color);
+  --nx-ok: #10b981;
+  --nx-bad: #c65746;
+  --nx-warn: #92400e;
+  --nx-font:
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', 'Microsoft YaHei',
+    sans-serif;
+  scrollbar-gutter: stable;
 }
-html:is([data-theme='dark'], [data-cpa-theme='dark']) {
+html[data-theme='light'] {
+  --bg-secondary: #faf9f5;
+  --bg-primary: #f0eee8;
+  --bg-tertiary: #e9e6df;
+  --floating-surface: #fffdf9;
+  --border-color: #e3e1db;
+  --border-primary: #d5d2cb;
+  --border-hover: #cecac4;
+}
+html[data-theme='dark'] {
   color-scheme: dark;
-  --nx-bg: #191c20;
-  --nx-soft: #23282e;
-  --nx-text: #e8edf1;
-  --nx-muted: #a5afbb;
-  --nx-line: #38414a;
-  --nx-accent: #167663;
-  --nx-ok: #5ccca7;
-  --nx-bad: #ff9195;
-  --nx-warn: #edb95f;
+  --bg-secondary: #151412;
+  --bg-primary: #1d1b18;
+  --bg-tertiary: #262320;
+  --bg-hover: #2e2a26;
+  --floating-surface: #2a2723;
+  --text-primary: #f6f4f1;
+  --text-secondary: #c9c3bb;
+  --text-tertiary: #9c958d;
+  --text-quaternary: #6f6962;
+  --border-color: #3a3530;
+  --border-primary: #4a453f;
+  --border-hover: #5a544d;
+  --primary-hover: #9a948e;
+  --primary-active: #a6a099;
+  --nx-bad: #f1b0a6;
+  --nx-warn: #fbbf24;
+}
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-color);
+  border-radius: 8px;
+}
+html:has(.nx-access) {
+  scrollbar-gutter: auto;
 }
 body {
   font: 14px/1.5 var(--nx-font);
   background: var(--nx-bg);
   color: var(--nx-text);
   margin: 0;
+  -webkit-font-smoothing: antialiased;
+}
+.nx-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 24px;
+}
+.nx-heading > :first-child {
+  width: 42px;
+  height: 42px;
+  flex: 0 0 42px;
+  object-fit: contain;
+}
+.nx-heading > svg {
+  padding: 6px;
+  color: var(--text-secondary);
+}
+.nx-heading h1 {
+  font: 700 28px/1.3 var(--nx-font);
+  margin: 0 auto 0 0;
+  letter-spacing: 0;
+  color: var(--text-primary);
+}
+.nx-kicker {
+  color: var(--text-secondary);
+  font-size: 13px;
+  margin-bottom: 6px;
+}
+.nx-tabs {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  border-bottom: 1px solid var(--border-color);
+  margin-bottom: 16px;
+}
+.nx-tabs > div {
+  display: flex;
+  gap: 24px;
+  min-width: 0;
+  overflow-x: auto;
+  flex: 1;
+}
+.nx-tabs > div button {
+  flex: none;
+  background: none;
+  border: none;
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+  padding: 11px 2px;
+  cursor: pointer;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  font: 15px/1.4 var(--nx-font);
+  outline-offset: -2px;
+}
+.nx-tabs > div button[aria-pressed='true'] {
+  color: var(--text-primary);
+  border-color: currentColor;
+  font-weight: 650;
+}
+.nx-tabs > div button:hover {
+  color: var(--text-primary);
+}
+@media (max-width: 700px) {
+  .nx-heading {
+    gap: 7px;
+    margin-bottom: 16px;
+  }
+  .nx-heading h1 {
+    font-size: 20px;
+  }
+  .nx-heading > :first-child {
+    width: 32px;
+    height: 32px;
+    flex-basis: 32px;
+  }
+  .nx-tabs {
+    gap: 10px;
+  }
+  .nx-tabs > div {
+    gap: 16px;
+  }
+  .nx-tabs > div button {
+    font-size: 14px;
+  }
 }
 .nx-access {
-  max-width: 360px;
-  margin: 12vh auto;
-  padding: 18px;
+  width: min(100%, 424px);
+  margin: clamp(24px, 12vh, 132px) auto;
+  padding: 20px;
+  font: 14px/1.5 var(--nx-font);
+  font-synthesis: none;
   color: var(--nx-text);
-}
-.nx-access h1 {
-  font-size: 22px;
-  margin: 8px 0 22px;
 }
 .nx-access form {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
 }
 .nx-access label,
@@ -47,13 +180,14 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
+  color: var(--text-secondary);
 }
 .nx-access input[type='password'],
 .nx-access button,
 .nx-icon,
 .nx-access input[type='checkbox'] {
   border: 1px solid var(--nx-line);
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--nx-bg);
   color: var(--nx-text);
   font: inherit;
@@ -61,9 +195,12 @@ body {
 }
 .nx-access input[type='password'] {
   width: 100%;
+  min-width: 0;
+  height: 42px;
   padding: 10px;
 }
 .nx-access input[type='checkbox'] {
+  flex: 0 0 16px;
   width: 16px;
   height: 16px;
   margin: 0;
@@ -71,6 +208,10 @@ body {
 }
 .nx-access button,
 .nx-icon {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 34px;
   padding: 7px 12px;
   cursor: pointer;
 }
@@ -82,9 +223,15 @@ body {
   padding: 0;
 }
 .nx-access button.nx-primary {
-  background: var(--nx-accent);
-  color: white;
-  border-color: transparent;
+  background: var(--primary-color);
+  color: var(--primary-contrast);
+  border-color: var(--primary-color);
+  font-weight: 600;
+  height: 40px;
+}
+.nx-access button.nx-primary:hover:not(:disabled) {
+  background: var(--primary-hover);
+  border-color: var(--primary-hover);
 }
 .nx-access > div {
   margin-top: 12px;
@@ -96,6 +243,10 @@ body {
   color: var(--nx-muted);
   padding: 6px 0;
 }
+.nx-access > div button:hover:not(:disabled) {
+  background: none;
+  color: var(--text-primary);
+}
 .nx-notice {
   color: var(--nx-warn);
   background: var(--nx-soft);
@@ -106,6 +257,6 @@ body {
   background: var(--nx-soft);
 }
 :focus-visible {
-  outline: 2px solid var(--nx-ok);
+  outline: 2px solid var(--primary-color);
   outline-offset: 2px;
 }

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+
+	"github.com/ViceEye/cpa-provider-nexus/internal/pluginrpc"
 )
 
 // usageForConnection returns the remaining free-credit balance. The quota
@@ -13,11 +15,7 @@ func Usage(raw []byte) ([]byte, error) {
 	var req managementRequest
 	_ = json.Unmarshal(raw, &req)
 	callbackID := req.HostCallbackID
-	conn := struct {
-		StorageJSON    []byte `json:"StorageJSON"`
-		AuthIndex      string `json:"auth_index"`
-		HostCallbackID string `json:"host_callback_id"`
-	}{}
+	var conn pluginrpc.QuotaCredential
 	_ = json.Unmarshal(req.Body, &conn)
 	if callbackID == "" {
 		callbackID = conn.HostCallbackID
@@ -36,7 +34,7 @@ func Usage(raw []byte) ([]byte, error) {
 			}), nil
 		}
 		cred = refreshed
-		persistCredentialBestEffort(cred)
+		conn.SaveRefresh(callHost, cred)
 	}
 
 	headers := clineHTTPHeaders(cred.AccessToken, "")
@@ -69,7 +67,6 @@ func Usage(raw []byte) ([]byte, error) {
 	var balance clineBalance
 	_ = json.Unmarshal(balRes.Body, &balance)
 
-	persistCredentialBestEffort(cred)
 	return managementJSON(http.StatusOK, map[string]any{
 		"accounts": []map[string]any{{
 			"status":     "ok",

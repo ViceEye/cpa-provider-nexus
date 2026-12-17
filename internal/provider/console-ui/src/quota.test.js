@@ -30,8 +30,65 @@ test('registered and declarative providers are discoverable independently of fil
   }
   assert.equal(identify(f).canRefresh, false);
   assert.equal(identify({ ...f, provider: 'nexus' }, { kind: 'workbuddy' }).provider, 'workbuddy');
-  assert.equal(observed({ quota: { signals: { left: 0 } } })[0].value, '0');
+  assert.equal(observed({ quota: { signals: { left: 0 } } }).metrics[0].value, 0);
   assert.throws(() => standardQuota({}));
+});
+test('passive quota shows one snapshot, never raw headers or invented balances', () => {
+  const time = '2026-12-12T20:06:00Z';
+  const signals = {
+    'X-Codex-Primary-Used-Percent': '78',
+    'X-Codex-Primary-Window-Minutes': '300',
+    'X-Codex-Primary-Reset-At': '1797121662',
+    'x-codex-secondary-used-percent': '12',
+    'x-codex-secondary-window-minutes': '10080',
+    'X-Codex-Credits-Balance': '0',
+    unexpected: 'not for display',
+  };
+  const quota = { observed_at: time, signals };
+  const obs = observed({
+    provider: 'codex',
+    quota,
+    model_quotas: { review: quota, another: quota },
+  });
+  assert.deepEqual(
+    obs.windows.map((w) => [w.label, w.remaining]),
+    [
+      ['5 小时', 22],
+      ['每周', 88],
+    ],
+  );
+  assert.equal(obs.windows[0].reset, 1797121662000);
+  assert.equal(obs.model, '');
+  assert.doesNotMatch(JSON.stringify(obs), /codex|unexpected|not for display/i);
+  assert.equal(observed({ provider: 'codex', model_quotas: { review: quota } }).model, 'review');
+  assert.equal(observed({ quota: { signals: { unknown: 'not for display' } } }), null);
+});
+test('disabled credentials participate in individual and batch refresh without toggling', async () => {
+  const f = Object.freeze({
+    provider: 'antigravity',
+    auth_index: 'off',
+    disabled: true,
+    canRefresh: true,
+  });
+  const calls = [];
+  const s = quotaScheduler(
+    async (file) => {
+      calls.push(file.auth_index);
+      return { data: {} };
+    },
+    () => {},
+    new AbortController().signal,
+  );
+  assert.equal(await s.refresh(f, true), 'success');
+  assert.deepEqual(await s.batch([f, { auth_index: 'no-adapter', canRefresh: false }], () => {}), {
+    total: 2,
+    pending: 0,
+    success: 1,
+    failed: 0,
+    skipped: 1,
+  });
+  assert.deepEqual(calls, ['off', 'off']);
+  assert.equal(f.disabled, true);
 });
 test('fallback is restricted to missing capabilities, never a login or rate error', async () => {
   const file = identify({ provider: 'codex', auth_index: 'x', supports_quota: true });
@@ -76,7 +133,7 @@ test('native adapters query only account data and preserve zero remaining', asyn
 test('batch caps concurrency, merges requests, preserves stale data and separates sessions', async () => {
   const files = Array.from({ length: 10 }, (_, i) => ({
     id: i,
-    canRefresh: true,
+    canRefresh: i !== 8,
     disabled: i === 9,
   }));
   const events = {},

@@ -4,4 +4,18 @@
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <meta name="referrer" content="no-referrer" />
 <title>Nexus Console</title>
+<script>
+  const media = matchMedia('(prefers-color-scheme: dark)');
+  const system = () => document.documentElement.dataset.theme = media.matches ? 'dark' : 'white';
+  system();
+  try {
+    if (parent === window) media.addEventListener('change', system);
+    else {
+      const host = parent.document.documentElement;
+      const sync = () => document.documentElement.dataset.theme = host.dataset.theme || 'light';
+      sync();
+      new MutationObserver(sync).observe(host, { attributeFilter: ['data-theme'] });
+    }
+  } catch { /* Keep the local theme in cross-origin frames. */ }
+</script>
 </head><body><div id="root"></div><script type="module" src="/src/main.jsx"></script></body></html>

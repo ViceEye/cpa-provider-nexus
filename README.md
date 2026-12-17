@@ -7,10 +7,15 @@ CLIProxyAPI. It connects multiple credential and model sources behind one CPA
 provider identity. The current release supports Kiro, Cline and WorkBuddy OAuth.
 
 The production runtime consists only of CLIProxyAPI and
-`cpa-provider-nexus-v0.11.0.so` (or `.dylib` on macOS, `.dll` on Windows). Kiro Gateway is the protocol reference and is not a
+`cpa-provider-nexus-v0.11.1.so` (or `.dylib` on macOS, `.dll` on Windows). Kiro Gateway is the protocol reference and is not a
 sidecar or runtime dependency.
 
 ## Current release
+
+### v0.11.1 · 2026-12-17
+
+- 恢复 CPA 原生风格、动态提供方标签与三种主题，统一两个登录页的布局。Codex 最近观测只显示一次窗口摘要，不逐行展示响应头。
+- 单账户、筛选、全部及失败重试均包含已停用且支持查询的凭证。查询不会主动启用凭证或发起推理；停用凭证仍禁止唤醒。令牌续期按原文件更新，保留宿主停用标志和优先级。宿主未返回或未提供查询接口的凭证无法主动查询。
 
 ### v0.11.0 · 2026-12-12
 
@@ -370,7 +375,7 @@ docker build --platform linux/amd64 --output type=local,dest=dist .
 The artifact is written to:
 
 ```text
-dist/linux/amd64/cpa-provider-nexus-v0.11.0.so
+dist/linux/amd64/cpa-provider-nexus-v0.11.1.so
 ```
 
 ## Install
@@ -380,11 +385,11 @@ subdirectory. Copy the versioned library using either layout:
 
 ```bash
 # Flat layout, such as the default /CLIProxyAPI/plugins mount:
-cp dist/linux/amd64/cpa-provider-nexus-v0.11.0.so plugins/
+cp dist/linux/amd64/cpa-provider-nexus-v0.11.1.so plugins/
 
 # Or platform-specific layout:
 mkdir -p plugins/linux/amd64
-cp dist/linux/amd64/cpa-provider-nexus-v0.11.0.so plugins/linux/amd64/
+cp dist/linux/amd64/cpa-provider-nexus-v0.11.1.so plugins/linux/amd64/
 ```
 
 Enable the plugin in `config.yaml`:
@@ -484,7 +489,7 @@ gateway or integration fixture. `runtime_base_url`, `desktop_refresh_url`, and
 
 `quota_triggers` 沿用单计划数组。示例均已禁用，请使用实际 OAuth 凭证索引和账户支持的模型。仅 Codex、Antigravity、Claude 支持唤醒。启用后按时区的本地日期每天执行，错过的启动前计划不补发；夏令时不存在的时间跳过，重复小时只执行一次。同账户串行，手动执行遇忙拒绝。立即执行会产生真实请求，需要确认。
 
-保存及手动执行前检查 CPA 模型目录。后台检查索引、提供方、停用状态和模型格式；有 `allowed_models` 时还须命中该列表。当前宿主未提供后台逐凭证模型目录回调，未附授权清单时无法提前判断刚下架的模型。保存前比较旧配置、写入后回读；跨设备没有宿主原子版本锁，避免同时编辑。
+保存及手动执行前检查 CPA 模型目录。后台检查索引、提供方、停用状态和模型格式；有 `allowed_models` 时还须命中该列表。后台调度尚未使用新版宿主的 `host.auth.models` 回调，未附授权清单时无法提前判断刚下架的模型。保存前比较旧配置、写入后回读；跨设备没有宿主原子版本锁，避免同时编辑。
 
 升级前备份当前插件与配置。回退前保留最新 `quota_triggers`，核对 ID、启停状态和模型；旧控制台不支持同账户多条计划的完整编辑，先处理新增计划再切换。切勿同时加载两个版本或自动恢复旧的已暂停计划。
 
