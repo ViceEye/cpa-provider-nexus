@@ -11,7 +11,7 @@ import (
 const (
 	providerID    = "nexus"
 	pluginName    = "cpa-provider-nexus"
-	pluginVersion = "0.11.6"
+	pluginVersion = "0.12.0"
 	defaultRegion = "us-east-1"
 	nexusLogoPath = "/v0/resource/plugins/" + pluginName + "/icon.svg"
 

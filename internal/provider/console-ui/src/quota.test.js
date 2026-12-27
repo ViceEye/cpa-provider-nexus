@@ -2,65 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   identify,
-  collectAntigravityQuota,
-  geminiModelGroups,
   observed,
   standardQuota,
-  nativeQuota,
   quotaScheduler,
   resolveQuota,
   identity,
 } from './quota.js';
 import { expandPlans, fingerprint, persistPlans } from './plans.js';
-
-test('Gemini model fallback groups matching snapshots without inventing windows', () => {
-  const quotaInfo = { remainingFraction: 0.045795, resetTime: '2026-12-28T13:00:00Z' };
-  const [group] = geminiModelGroups({ models: {
-    'gemini-a': { quotaInfo }, 'gemini-b': { quotaInfo },
-    'gemini-c': { quota_info: { remaining_fraction: 0 } },
-    'gemini-d': {}, 'claude-test': { quotaInfo },
-  } });
-  assert.equal(group.buckets.length, 2);
-  assert.equal(group.buckets[0].description, 'gemini-a, gemini-b');
-  assert.equal(group.buckets[0].remainingFraction, 0.045795);
-  assert.equal(group.buckets[0].resetTime, quotaInfo.resetTime);
-  assert.equal(group.buckets[1].remainingFraction, 0);
-  assert.deepEqual(geminiModelGroups({ models: {} }), []);
-});
-
-test('Antigravity merges partial daily results until Gemini appears', async () => {
-  const calls = [];
-  const weekly = { id: 'claude-week', window: 'weekly', remainingFraction: 0 };
-  const result = await collectAntigravityQuota([1, 2, 3, 4], async (n) => {
-    calls.push(n);
-    if (n === 2) throw Error('network');
-    return {
-      serverTimeOffsetMs: n,
-      groups: n === 1 ? [{ id: 'claude', buckets: [weekly] }] : [
-        { id: 'claude', buckets: [{ ...weekly, remainingFraction: 1 }, { id: 'short', window: '5h' }] },
-        { id: 'pool', buckets: [{ id: 'gemini-week', window: 'weekly' }] },
-      ],
-    };
-  });
-  assert.deepEqual(calls, [1, 2, 3]);
-  assert.equal(result.serverTimeOffsetMs, 1);
-  assert.deepEqual(result.groups[0].buckets, [{ id: 'short', window: '5h' }, weekly]);
-  assert.equal(result.groups[1].buckets[0].id, 'gemini-week');
-});
-
-test('Antigravity preserves partial data and stops on auth or rate limits', async () => {
-  for (const status of [401, 403, 429]) {
-    const error = Object.assign(Error('stop'), { status });
-    let calls = 0;
-    const fetch = async () => { calls++; throw error; };
-    await assert.rejects(collectAntigravityQuota([1, 2], fetch), error);
-    const groups = [{ id: 'claude', buckets: [{ id: 'short', window: '5h' }] }];
-    const result = await collectAntigravityQuota([0, 1, 2], async n => n ? fetch() : { groups });
-    assert.deepEqual(result.groups, groups);
-    assert.equal(calls, 2);
-  }
-  await assert.rejects(collectAntigravityQuota([1], async () => ({ groups: [] })), /空的额度/);
-});
 
 test('registered and declarative providers are discoverable independently of filenames', async () => {
   const f = { name: 'codex-abc.json', provider: 'fixture', auth_index: '1' };
@@ -142,7 +90,7 @@ test('disabled credentials participate in individual and batch refresh without t
   assert.equal(f.disabled, true);
 });
 test('fallback is restricted to missing capabilities, never a login or rate error', async () => {
-  const file = identify({ provider: 'codex', auth_index: 'x', supports_quota: true });
+  const file = identify({ provider: 'codex', auth_index: 'x', supports_quota: true }, null, [], new Set(['codex']));
   for (const status of [401, 403, 429, 502, undefined]) {
     await assert.rejects(
       resolveQuota(file, {
@@ -166,21 +114,21 @@ test('fallback is restricted to missing capabilities, never a login or rate erro
     1,
   );
 });
-test('native adapters query only account data and preserve zero remaining', async () => {
-  for (const [provider, body] of [
-    ['claude', { five_hour: { utilization: 100 } }],
-    ['kimi', { limits: [{ detail: { remaining: 0, limit: 20 } }] }],
-    ['xai', { config: { monthlyLimit: { val: 50 }, used: 50 } }],
-  ]) {
-    const data = await nativeQuota({ provider, auth_index: 'a' }, async (request) => {
-      assert.equal(request.authIndex, 'a');
-      assert.equal(request.method, 'GET');
-      assert.doesNotMatch(request.url, /completions|messages/);
-      return { statusCode: 200, body };
-    });
-    assert.equal(data.windows[0].remaining, 0);
+test('official quota takes precedence only for native OAuth accounts', async () => {
+  const native = new Set(['antigravity', 'codex', 'claude', 'future']);
+  const adapters = { official: f => f.provider, nexus: () => 'custom', standard: () => assert.fail() };
+  for (const provider of native) {
+    const file = identify({ provider, auth_index: 'a', supports_quota: true }, null, [], native);
+    assert.deepEqual(await resolveQuota(file, adapters), { source: 'official', data: provider });
+    const api = identify({ provider, auth_index: 'a', account_type: 'api_key' }, null, [], native);
+    assert.equal(api.canRefresh, false);
+  }
+  for (const kind of ['kiro', 'cline', 'workbuddy']) {
+    const file = identify({ provider: 'nexus', kind, auth_index: 'b' }, null, [], native);
+    assert.equal((await resolveQuota(file, adapters)).data, 'custom');
   }
 });
+
 test('batch caps concurrency, merges requests, preserves stale data and separates sessions', async () => {
   const files = Array.from({ length: 10 }, (_, i) => ({
     id: i,

@@ -2,6 +2,7 @@ package quotaactivation
 
 import (
 	"crypto/rand"
+	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -10,6 +11,9 @@ import (
 )
 
 const AntigravityActivationURL = "https://daily-cloudcode-pa.googleapis.com/v1internal:generateContent"
+
+//go:embed hub-ua.txt
+var hubUserAgent string
 
 type antigravityActivationBody struct {
 	Project     string                  `json:"project"`
@@ -78,7 +82,7 @@ func BuildAntigravityProtocol(material AuthMaterial, model, prompt string) (Prot
 			"Accept":        []string{"application/json"},
 			"Authorization": []string{"Bearer " + strings.TrimSpace(material.AccessToken)},
 			"Content-Type":  []string{"application/json"},
-			"User-Agent":    []string{"antigravity/cli/1.0.8 darwin/arm64"},
+			"User-Agent":    []string{strings.TrimSpace(hubUserAgent)},
 		},
 		Body: body,
 	}, nil

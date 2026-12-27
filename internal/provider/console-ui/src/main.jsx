@@ -4,7 +4,8 @@ import './style.css';
 import { RequestHistory } from './RequestHistory.jsx';
 import { AccountActions, Access } from './Access.jsx';
 import { managedFetch } from './auth.js';
-import { identify, identity, observed, quotaScheduler, resolveQuota, nativeQuota, collectAntigravityQuota, geminiModelGroups } from './quota.js';
+import { identify, identity, observed, quotaScheduler, resolveQuota } from './quota.js';
+import { OfficialQuota, officialQuota, officialProviders } from './officialQuota.jsx';
 import { expandPlans, fingerprint, persistPlans } from './plans.js';
 import { LayoutGrid, List, MoreHorizontal, Plus, Copy, Pencil, X, RefreshCw, Clock, Download, Trash2, Boxes, ArrowLeft, ChevronDown } from 'lucide-react';
 import antigravityIcon from './assets/antigravity.svg';
@@ -133,57 +134,6 @@ function cleanOAuthURL(value) {
     .replace(/&#38;|&#x26;/gi, '&');
 }
 
-// Codex usage is fetched live the same way the official panel does: proxy a
-// real Codex API call through CPA's /v0/management/api-call using the
-// credential's auth_index. CPA substitutes $TOKEN$ with the live access token.
-const CODEX_USAGE_URL = 'https://chatgpt.com/backend-api/wham/usage';
-const CODEX_RESET_CREDITS_URL = 'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits';
-const CODEX_HEADERS = {
-  Authorization: 'Bearer $TOKEN$',
-  'Content-Type': 'application/json',
-  'User-Agent': 'codex-tui/0.149.1 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.149.1)',
-};
-
-// Antigravity quota protocol mirrors the CPA management panel: subscription
-// comes from loadCodeAssist, while grouped 5-hour/weekly buckets come from
-// retrieveUserQuotaSummary.
-const ANTIGRAVITY_QUOTA_URLS = [
-  'https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary',
-  'https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary',
-  'https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels',
-];
-const ANTIGRAVITY_LOAD_CODE_ASSIST_URL = 'https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist';
-const ANTIGRAVITY_USER_AGENT = 'antigravity/cli/1.0.13 (aidev_client; os_type=darwin; arch=arm64)';
-const ANTIGRAVITY_HEADERS = {
-  Authorization: 'Bearer $TOKEN$',
-  'Content-Type': 'application/json',
-  'User-Agent': ANTIGRAVITY_USER_AGENT,
-};
-const ANTIGRAVITY_LOAD_BODY = JSON.stringify({ metadata: { ideType: 'ANTIGRAVITY' } });
-
-// apiCall proxies an upstream HTTP call through CPA and normalizes the body to
-// parsed JSON when possible (mirrors management-center apiCallApi).
-async function apiCall(mgmtKey, payload) {
-  const res = await request('/api-call', mgmtKey, {
-    base: MGMT,
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
-  const statusCode = Number(res?.status_code ?? 0);
-  let body = res?.body;
-  if (typeof body === 'string') {
-    const trimmed = body.trim();
-    if (trimmed) {
-      try {
-        body = JSON.parse(trimmed);
-      } catch {
-        /* keep string */
-      }
-    }
-  }
-  return { statusCode, body, header: res?.header || {} };
-}
-
 function codexAccountId(file) {
   const t = file?.id_token || {};
   return (
@@ -193,327 +143,6 @@ function codexAccountId(file) {
     file?.account_id ||
     ''
   );
-}
-
-function codexRequestHeader(file) {
-  const h = { ...CODEX_HEADERS };
-  const acc = codexAccountId(file);
-  if (acc) h['Chatgpt-Account-Id'] = acc;
-  return h;
-}
-
-const asNum = (v) => {
-  if (v == null || v === '') return null;
-  const n = Number(v);
-  return Number.isFinite(n) ? n : null;
-};
-
-// buildCodexWindows: 1:1 port of the management-center window classifier. It
-// turns rate_limit / code_review_rate_limit / additional_rate_limits into a
-// flat list of labelled windows (5h / 周 / 月, plus per-feature variants),
-// classifying each by limit_window_seconds so labels stay correct.
-function buildCodexWindows(payload) {
-  const FIVE_HOUR = 18000;
-  const WEEK = 604800;
-  const MIN_MONTH = 28 * 24 * 3600;
-  const MAX_MONTH = 31 * 24 * 3600;
-  const windows = [];
-
-  const winSeconds = (w) => (w ? asNum(w.limit_window_seconds ?? w.limitWindowSeconds) : null);
-  const isMonthly = (w) => {
-    const s = winSeconds(w);
-    return s !== null && s >= MIN_MONTH && s <= MAX_MONTH;
-  };
-  const resetAtOf = (w) => {
-    const at = asNum(w.reset_at ?? w.resetAt);
-    if (at !== null) return at;
-    const after = asNum(w.reset_after_seconds ?? w.resetAfterSeconds);
-    return after !== null ? Math.floor(Date.now() / 1000) + after : null;
-  };
-
-  const add = (id, label, w, limitReached, allowed) => {
-    if (!w) return;
-    const usedRaw = asNum(w.used_percent ?? w.usedPercent);
-    const reached = Boolean(limitReached) || allowed === false;
-    const used = usedRaw ?? (reached ? 100 : null);
-    windows.push({ id, label, usedPercent: used, resetAt: resetAtOf(w), windowSeconds: winSeconds(w) });
-  };
-
-  const pick = (info) => {
-    const primary = info?.primary_window ?? info?.primaryWindow ?? null;
-    const secondary = info?.secondary_window ?? info?.secondaryWindow ?? null;
-    let five = null;
-    let long = null;
-    for (const w of [primary, secondary]) {
-      if (!w) continue;
-      const s = winSeconds(w);
-      if (s === FIVE_HOUR && !five) five = w;
-      else if ((s === WEEK || isMonthly(w)) && !long) long = w;
-    }
-    if (!five) five = primary && primary !== long ? primary : null;
-    if (!long) long = secondary && secondary !== five ? secondary : null;
-    return { five, long };
-  };
-
-  const secLabel = (w, weekly, monthly) => (isMonthly(w) ? monthly : weekly);
-
-  const rl = payload.rate_limit ?? payload.rateLimit ?? null;
-  const rlReached = rl?.limit_reached ?? rl?.limitReached;
-  const rlAllowed = rl?.allowed;
-  const rlW = pick(rl);
-  add('five-hour', '5 小时限额', rlW.five, rlReached, rlAllowed);
-  add(secLabel(rlW.long, 'weekly', 'monthly'), secLabel(rlW.long, '周限额', '月限额'), rlW.long, rlReached, rlAllowed);
-
-  const cr = payload.code_review_rate_limit ?? payload.codeReviewRateLimit ?? null;
-  const crReached = cr?.limit_reached ?? cr?.limitReached;
-  const crAllowed = cr?.allowed;
-  const crW = pick(cr);
-  add('cr-five-hour', '代码审查 5 小时限额', crW.five, crReached, crAllowed);
-  add('cr-' + secLabel(crW.long, 'weekly', 'monthly'), secLabel(crW.long, '代码审查周限额', '代码审查月度限额'), crW.long, crReached, crAllowed);
-
-  const additional = payload.additional_rate_limits ?? payload.additionalRateLimits ?? [];
-  if (Array.isArray(additional)) {
-    additional.forEach((item, i) => {
-      const info = item?.rate_limit ?? item?.rateLimit ?? null;
-      if (!info) return;
-      const name =
-        item?.limit_name ?? item?.limitName ?? item?.metered_feature ?? item?.meteredFeature ?? `附加 ${i + 1}`;
-      const reached = info.limit_reached ?? info.limitReached;
-      const allowed = info.allowed;
-      const w = pick(info);
-      add(`add-${i}-five`, `${name} 5 小时限额`, w.five, reached, allowed);
-      add(`add-${i}-long`, isMonthly(w.long) ? `${name} 月度限额` : `${name} 周限额`, w.long, reached, allowed);
-    });
-  }
-
-  return windows;
-}
-
-function normalizeResetCredits(payload) {
-  if (!payload || typeof payload !== 'object') {
-    return { availableCount: null, credits: [] };
-  }
-  const availableCount = asNum(payload.available_count ?? payload.availableCount);
-  let credits = payload.credits ?? payload.reset_credits ?? payload.resetCredits ?? [];
-  if (!Array.isArray(credits)) credits = [];
-  const norm = credits
-    .map((c) => ({ expiresAt: c?.expires_at ?? c?.expiresAt ?? '' }))
-    .filter((c) => c.expiresAt);
-  return { availableCount: availableCount ?? (norm.length || null), credits: norm };
-}
-
-// fetchCodexQuota gathers the live usage payload plus reset-credit detail for a
-// single Codex credential, returning the shape CodexQuotaSection renders.
-async function fetchCodexQuota(mgmtKey, file) {
-  if (!file.auth_index) throw Error('该凭证缺少运行时 auth_index');
-  const header = codexRequestHeader(file);
-  const usage = await apiCall(mgmtKey, {
-    authIndex: file.auth_index,
-    method: 'GET',
-    url: CODEX_USAGE_URL,
-    header,
-  });
-  if (usage.statusCode < 200 || usage.statusCode >= 300) {
-    throw Error(`用量接口返回 ${usage.statusCode || '错误'}`);
-  }
-  const payload = usage.body && typeof usage.body === 'object' ? usage.body : {};
-
-  let resetCredits = normalizeResetCredits(payload.rate_limit_reset_credits ?? payload.rateLimitResetCredits);
-  try {
-    const rc = await apiCall(mgmtKey, {
-      authIndex: file.auth_index,
-      method: 'GET',
-      url: CODEX_RESET_CREDITS_URL,
-      header: { ...header, Accept: 'application/json', 'OpenAI-Beta': 'codex-1', Originator: 'Codex Desktop' },
-    });
-    if (rc.statusCode >= 200 && rc.statusCode < 300 && rc.body && typeof rc.body === 'object') {
-      const detail = normalizeResetCredits(rc.body);
-      if (detail.credits.length || detail.availableCount != null) resetCredits = detail;
-    }
-  } catch {
-    /* reset-credit detail is best-effort */
-  }
-
-  return {
-    plan: payload.plan_type ?? payload.planType ?? '',
-    activeUntil: file.id_token?.chatgpt_subscription_active_until || '',
-    resetCreditsAvailable: resetCredits.availableCount,
-    resetCreditExpiries: resetCredits.credits,
-    windows: buildCodexWindows(payload),
-  };
-}
-
-function normalizeAntigravityString(value) {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
-function normalizeAntigravityProjectId(value) {
-  if (typeof value === 'string') return value.trim();
-  if (value && typeof value === 'object' && typeof value.id === 'string') return value.id.trim();
-  return '';
-}
-
-async function resolveAntigravityProjectId(mgmtKey, file) {
-  const direct = normalizeAntigravityProjectId(file.project_id || file.projectId);
-  if (direct) return direct;
-
-  const metadata = file.metadata && typeof file.metadata === 'object' ? file.metadata : null;
-  const metadataProject = normalizeAntigravityProjectId(metadata?.project_id || metadata?.projectId);
-  if (metadataProject) return metadataProject;
-
-  const attributes = file.attributes && typeof file.attributes === 'object' ? file.attributes : null;
-  const attributesProject = normalizeAntigravityProjectId(
-    attributes?.project_id || attributes?.projectId || attributes?.gemini_virtual_project
-  );
-  if (attributesProject) return attributesProject;
-
-  return '';
-}
-
-function parseAntigravityPayload(value) {
-  if (typeof value === 'string') {
-    try {
-      return JSON.parse(value.trim());
-    } catch {
-      return null;
-    }
-  }
-  if (value && typeof value === 'object') {
-    if (value.body && typeof value.body === 'object') return value.body;
-    return value;
-  }
-  return null;
-}
-
-function buildAntigravityQuotaGroups(payload) {
-  const groups = Array.isArray(payload?.groups) ? payload.groups : [];
-  return groups.reduce((result, group, groupIndex) => {
-    const label = normalizeAntigravityString(group.displayName || group.display_name) || `Quota Group ${groupIndex + 1}`;
-    const groupId = label.toLowerCase().replace(/[^a-z0-9]+/g, '-') || `quota-group-${groupIndex + 1}`;
-    const buckets = (Array.isArray(group.buckets) ? group.buckets : []).reduce((items, bucket, bucketIndex) => {
-      const remainingFraction = asNum(bucket.remainingFraction ?? bucket.remaining_fraction);
-      if (remainingFraction == null) return items;
-      const window = normalizeAntigravityString(bucket.window);
-      const id = normalizeAntigravityString(bucket.bucketId || bucket.bucket_id) || `${groupId}-${window || `bucket-${bucketIndex + 1}`}`;
-      items.push({
-        id,
-        label: normalizeAntigravityString(bucket.displayName || bucket.display_name) || id,
-        window,
-        remainingFraction: Math.max(0, Math.min(1, remainingFraction)),
-        resetTime: normalizeAntigravityString(bucket.resetTime || bucket.reset_time),
-        description: normalizeAntigravityString(bucket.description),
-      });
-      return items;
-    }, []);
-    if (buckets.length) result.push({
-      id: groupId,
-      label,
-      description: normalizeAntigravityString(group.description),
-      buckets,
-    });
-    return result;
-  }, []);
-}
-
-function antigravitySubscription(value) {
-  const current = value?.currentTier || value?.current_tier;
-  const paid = value?.paidTier || value?.paid_tier;
-  const tier = paid?.id ? paid : current;
-  if (!tier || typeof tier !== 'object') return null;
-  const tierId = normalizeAntigravityString(tier.id);
-  const plans = {
-    'free-tier': 'Free',
-    'g1-pro-tier': 'Pro',
-    'g1-ultra-tier': 'Ultra',
-    'g1-ultra-lite-tier': 'Ultra Lite',
-  };
-  return { plan: plans[tierId] || normalizeAntigravityString(tier.name) || tierId || 'Unknown', tierId };
-}
-
-function antigravityServerTimeOffset(header) {
-  const entry = Object.entries(header || {}).find(([key]) => key.toLowerCase() === 'date');
-  const raw = Array.isArray(entry?.[1]) ? entry[1][0] : entry?.[1];
-  const serverTime = raw ? new Date(raw).getTime() : NaN;
-  return Number.isNaN(serverTime) ? 0 : serverTime - Date.now();
-}
-
-function formatAntigravityDuration(deltaMs) {
-  const totalMinutes = Math.max(1, Math.ceil(deltaMs / 60000));
-  const days = Math.floor(totalMinutes / 1440);
-  const hours = Math.floor((totalMinutes % 1440) / 60);
-  const minutes = totalMinutes % 60;
-  if (days) return `${days} 天 ${hours} 小时`;
-  if (hours) return `${hours} 小时 ${minutes} 分钟`;
-  if (minutes) return `${minutes} 分钟`;
-  return '不到 1 分钟';
-}
-
-function formatAntigravityResetLabel(resetTime, nowMs) {
-  if (!resetTime) return '—';
-  const resetMs = new Date(resetTime).getTime();
-  if (Number.isNaN(resetMs)) return '—';
-  const deltaMs = resetMs - nowMs;
-  return deltaMs <= 0 ? '额度可用' : `额度可用 ${formatAntigravityDuration(deltaMs)} 后刷新`;
-}
-
-function translateAntigravityGroupLabel(label) {
-  const key = label.trim().toLowerCase().replace(/\s+/g, ' ');
-  if (key === 'gemini models') return 'GEMINI 模型';
-  if (key === 'claude and gpt models') return 'CLAUDE 和 GPT 模型';
-  return label;
-}
-
-function translateAntigravityBucketLabel(label) {
-  const key = label.trim().toLowerCase().replace(/\s+/g, ' ');
-  if (key === '5 hour limit' || key === '5-hour limit' || key === 'five hour limit') return 'Five Hour Limit Remaining';
-  if (key === 'weekly limit') return 'Weekly Limit Remaining';
-  if (key === 'daily limit') return 'Daily Limit Remaining';
-  if (key === 'monthly limit') return 'Monthly Limit Remaining';
-  return label;
-}
-
-function translateAntigravityDescription(value) {
-  const match = String(value || '').match(/^models within this group:\s*(.+)$/i);
-  return match ? `此分组包含: ${match[1].trim()}` : value;
-}
-
-async function fetchAntigravityQuota(mgmtKey, file) {
-  if (!file.auth_index) throw Error('该凭证缺少运行时 auth_index');
-  const projectId = await resolveAntigravityProjectId(mgmtKey, file);
-  if (!projectId) throw Error('该凭证缺少 Antigravity project_id');
-
-  let subscription = null;
-  try {
-    const loaded = await apiCall(mgmtKey, {
-      authIndex: file.auth_index,
-      method: 'POST',
-      url: ANTIGRAVITY_LOAD_CODE_ASSIST_URL,
-      header: ANTIGRAVITY_HEADERS,
-      data: ANTIGRAVITY_LOAD_BODY,
-    });
-    if (loaded.statusCode >= 200 && loaded.statusCode < 300) subscription = antigravitySubscription(loaded.body);
-  } catch {
-    /* Quota data remains useful when subscription lookup fails. */
-  }
-
-  const summary = await collectAntigravityQuota(ANTIGRAVITY_QUOTA_URLS, async (url) => {
-    const result = await apiCall(mgmtKey, {
-      authIndex: file.auth_index,
-      method: 'POST',
-      url,
-      header: ANTIGRAVITY_HEADERS,
-      data: JSON.stringify({ project: projectId }),
-    });
-    if (result.statusCode < 200 || result.statusCode >= 300) {
-      throw Object.assign(Error(`上游 HTTP ${result.statusCode}`), { status: result.statusCode });
-    }
-    const payload = parseAntigravityPayload(result.body ?? result.bodyText);
-    const groups = url.endsWith(':fetchAvailableModels')
-      ? geminiModelGroups(payload)
-      : buildAntigravityQuotaGroups(payload);
-    return { groups, serverTimeOffsetMs: antigravityServerTimeOffset(result.header) };
-  });
-  return { ...summary, subscription };
 }
 
 function fmtNum(n) {
@@ -608,91 +237,6 @@ function QuotaSection({ account, brandIcon }) {
       })}
       {account?.overage_status && (
         <div className="quotaMeta">超额计费：{account.overage_status === 'ENABLED' ? '已开启' : esc(account.overage_status)}</div>
-      )}
-    </div>
-  );
-}
-
-// Codex plan chips: 套餐 label reflects the tier (pro -> Pro 20x, plus -> Plus).
-function codexPlanLabel(plan) {
-  const p = normalizeKey(plan);
-  if (!p) return '';
-  if (p === 'pro') return 'Pro';
-  if (p === 'plus') return 'Plus';
-  if (p === 'team') return 'Team';
-  if (p === 'free') return 'Free';
-  if (p === 'business' || p === 'enterprise') return p.charAt(0).toUpperCase() + p.slice(1);
-  return plan;
-}
-
-// CodexQuotaSection renders the live wham/usage payload the same way the
-// official management panel does: a plan / 续期 / 主动重置次数 header, an
-// optional reset-credit expiry list, then one water-line meter per usage
-// window (5h / 周 / 月 and any per-feature windows).
-function CodexQuotaSection({ quota, brandIcon }) {
-  if (!quota) return null;
-  const windows = quota.windows || [];
-  const plan = codexPlanLabel(quota.plan);
-  const resetCount = quota.resetCreditsAvailable;
-  const resetExpiries = quota.resetCreditExpiries || [];
-  const expiryRel = quota.activeUntil ? relTimeLabel(quota.activeUntil) : '';
-  return (
-    <div className="quotaBox">
-      <div className="quotaHead">
-        <span className="quotaTitle">
-          {brandIcon && <img src={brandIcon} alt="" className="quotaBrandIcon" />}
-          Codex
-        </span>
-      </div>
-      {(plan || quota.activeUntil || resetCount != null) && (
-        <div className="codexPlanRow">
-          {plan && (
-            <span className="codexChip">
-              <span className="codexChipLabel">套餐</span>
-              <span className="codexChipValue">{plan}</span>
-            </span>
-          )}
-          {quota.activeUntil && (
-            <span className="codexChip">
-              <span className="codexChipLabel">续期时间</span>
-              <span className="codexChipValue">{formatDate(quota.activeUntil)}</span>
-              {expiryRel && <span className="codexChipRel">{expiryRel}</span>}
-            </span>
-          )}
-        </div>
-      )}
-      {windows.length === 0 && <div className="quotaEmpty">暂无用量窗口</div>}
-      {windows.map((w) => {
-        const used = w.usedPercent == null ? null : Math.max(0, Math.min(100, w.usedPercent));
-        // Show remaining rather than used: 100 - used, and drive the bar with it.
-        const remaining = used == null ? null : 100 - used;
-        const pct = remaining == null ? 0 : remaining;
-        const barClass = pct <= 10 ? 'barLow' : pct <= 50 ? 'barMed' : 'barHigh';
-        return (
-          <div className="quotaItem" key={w.id}>
-            <div className="quotaItemHead">
-              <span>{w.label}</span>
-              <span className="quotaItemNums">{remaining == null ? '--' : `剩余 ${pct.toFixed(0)}%`}</span>
-            </div>
-            <div className="quotaBar">
-              <i className={barClass} style={{ width: `${pct}%` }} />
-            </div>
-            {w.resetAt ? (
-              <div className="quotaItemFoot">
-                <span>重置于 {resetLabel(w.resetAt)}</span>
-                {relTimeLabel(w.resetAt) && <span>{relTimeLabel(w.resetAt)}</span>}
-              </div>
-            ) : null}
-          </div>
-        );
-      })}
-      {(resetCount != null || resetExpiries.length > 0) && (
-        <div className="resetCreditFooter">
-          <span>主动重置次数 {resetCount ?? '--'}</span>
-          {resetExpiries.map((item, i) => (
-            <span key={`${item.expiresAt}-${i}`}>过期于 {formatDate(item.expiresAt)}</span>
-          ))}
-        </div>
       )}
     </div>
   );
@@ -839,83 +383,6 @@ function ClineQuotaSection({ account, brandIcon }) {
   );
 }
 
-function AntigravityQuotaSection({ quota }) {
-  if (!quota) return null;
-  const groups = quota.groups || [];
-  const serverTimeOffsetMs = Number(quota.serverTimeOffsetMs) || 0;
-  const [, setClock] = useState(0);
-  const hasResetTime = groups.some((group) => group.buckets?.some((bucket) => bucket.resetTime));
-  useEffect(() => {
-    if (!hasResetTime) return undefined;
-    const timer = setInterval(() => setClock((value) => value + 1), 30000);
-    return () => clearInterval(timer);
-  }, [hasResetTime]);
-
-  const nowMs = Date.now() + serverTimeOffsetMs;
-  const plan = quota.subscription?.plan || '';
-  const normalizedPlan = normalizeKey(plan).replace(/\s+/g, '-');
-  const isPremiumPlan = normalizedPlan === 'ultra' || normalizedPlan === 'ultra-lite';
-  const urgentResetId = groups
-    .flatMap((group) => group.buckets || [])
-    .filter((bucket) => {
-      const resetMs = new Date(bucket.resetTime).getTime();
-      return Number.isFinite(resetMs) && resetMs > nowMs && resetMs - nowMs < 60 * 60 * 1000;
-    })
-    .sort((a, b) => new Date(a.resetTime).getTime() - new Date(b.resetTime).getTime())[0]?.id || null;
-
-  return (
-    <div className="quotaSection antigravityQuotaSection">
-      {plan && (
-        <div className="codexPlan">
-          <span className="codexPlanItem">
-            <span className="codexPlanLabel">套餐</span>
-            <span className={isPremiumPlan ? 'premiumPlanValue' : 'codexPlanValue'}>{esc(plan)}</span>
-          </span>
-        </div>
-      )}
-      {groups.length === 0 && <div className="quotaEmpty">暂无模型额度数据</div>}
-      {groups.map((group) => (
-        <div className="antigravityQuotaGroup" key={group.id}>
-          <div className="antigravityQuotaGroupHeader">
-            <span className="antigravityQuotaGroupTitle">{translateAntigravityGroupLabel(group.label)}</span>
-            {group.description && (
-              <span className="antigravityQuotaGroupDescription">
-                {translateAntigravityDescription(group.description)}
-              </span>
-            )}
-          </div>
-          {(group.buckets || []).map((bucket) => {
-            const fraction = Math.max(0, Math.min(1, Number(bucket.remainingFraction) || 0));
-            const percent = fraction * 100;
-            const percentLabel = fraction >= 1 ? '额度可用' : `剩余 ${Math.round(percent)}%`;
-            const resetLabel = formatAntigravityResetLabel(bucket.resetTime, nowMs);
-            const isUrgent = bucket.id === urgentResetId;
-            const fillClass = percent >= 70 ? 'quotaBarFillHigh' : percent >= 30 ? 'quotaBarFillMedium' : 'quotaBarFillLow';
-            return (
-              <div className="quotaRow" key={bucket.id}>
-                <div className="quotaRowHeader">
-                  <span className="quotaModel" title={translateAntigravityDescription(bucket.description)}>
-                    {translateAntigravityBucketLabel(bucket.label)}
-                  </span>
-                  <div className="quotaMeta">
-                    <span className="quotaPercent">{percentLabel}</span>
-                    <span className={`quotaReset${isUrgent ? ' quotaResetRelativeSoon' : ''}`}>
-                      {resetLabel}
-                    </span>
-                  </div>
-                </div>
-                <div className="quotaBar">
-                  <i className={`quotaBarFill ${fillClass}`} style={{ width: `${percent}%` }} />
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      ))}
-    </div>
-  );
-}
-
 function formatDate(iso) {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return esc(iso);
@@ -969,7 +436,7 @@ function normalizeAuthFiles(files, details=[], providers=[]) {
   for (const f of files) {
     const rawId = f.id || f.name || '';
     const extra=records.get(f.auth_index);
-    const capability=identify(f,extra,providers);
+    const capability=identify(f,extra,providers,officialProviders);
     const {provider}=capability;
     const dedupKey = JSON.stringify([provider,rawId,f.auth_index]);
     const mapped = {
@@ -1038,11 +505,6 @@ function relTimeLabel(when) {
   const diffDays = Math.round((t - Date.now()) / 86400000);
   if (diffDays === 0) return '今天';
   return diffDays > 0 ? `${diffDays}天后` : `${-diffDays}天前`;
-}
-
-function resetLabel(epochSec) {
-  if (!epochSec) return '';
-  return formatDate(new Date(epochSec * 1000).toISOString());
 }
 
 function GenericQuota({data}) {
@@ -1277,8 +739,7 @@ function Card({ file, mgmtKey, onChanged, result, refresh, planCount, onOpenQuot
 
       <div className={`nx-quota${compact?' compact':''}`} aria-busy={!!result?.loading}>
         {result?.loading && !quota && !observation && !displayedClineQuota ? <div className="nx-loading" role="status">正在查询额度</div> :
-          quota ? (result.source==='codex' ? <CodexQuotaSection quota={quota} brandIcon={icon}/> :
-          result.source==='antigravity' ? <AntigravityQuotaSection quota={quota}/> :
+          quota ? (result.source==='official' ? <OfficialQuota value={quota}/> :
           result.source==='nexus' && providerKey==='workbuddy' ? <WorkBuddyQuota account={quota}/> :
           result.source==='nexus' ? (isCline ? <ClineQuotaSection account={quota} brandIcon={icon}/> : <QuotaSection account={quota} brandIcon={icon}/>) :
           <GenericQuota data={quota}/>) :
@@ -2158,8 +1619,8 @@ function App({ login: key }) {
   const [plans,setPlans] = useState([]);
   const generation=useRef(0);
   const scheduler=useMemo(()=>{
-    const other=f=>nativeQuota(f,payload=>apiCall(key,payload));
     const adapters={
+      official:f=>officialQuota(key,f),
       standard:f=>request('/quota/fetch',key,{base:MGMT,method:'POST',body:JSON.stringify({auth_index:f.auth_index})}),
       nexus:async f=>{
         const res=await request('/quotaRequest',key,{method:'POST',body:JSON.stringify({auth_index:f.auth_index})});
@@ -2167,8 +1628,6 @@ function App({ login: key }) {
         if(!account || account.error || account.status==='error') throw Error('该账户额度查询失败');
         return account;
       },
-      codex:f=>fetchCodexQuota(key,f),antigravity:f=>fetchAntigravityQuota(key,f),
-      claude:other,kimi:other,xai:other,grok:other,
     };
     return quotaScheduler(f=>resolveQuota(f,adapters),(id,value)=>setResults(old=>({...old,[id]:value})),key.signal);
   },[key]);
