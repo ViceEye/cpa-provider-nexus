@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   identify,
   collectAntigravityQuota,
+  geminiModelGroups,
   observed,
   standardQuota,
   nativeQuota,
@@ -11,6 +12,21 @@ import {
   identity,
 } from './quota.js';
 import { expandPlans, fingerprint, persistPlans } from './plans.js';
+
+test('Gemini model fallback groups matching snapshots without inventing windows', () => {
+  const quotaInfo = { remainingFraction: 0.045795, resetTime: '2026-12-28T13:00:00Z' };
+  const [group] = geminiModelGroups({ models: {
+    'gemini-a': { quotaInfo }, 'gemini-b': { quotaInfo },
+    'gemini-c': { quota_info: { remaining_fraction: 0 } },
+    'gemini-d': {}, 'claude-test': { quotaInfo },
+  } });
+  assert.equal(group.buckets.length, 2);
+  assert.equal(group.buckets[0].description, 'gemini-a, gemini-b');
+  assert.equal(group.buckets[0].remainingFraction, 0.045795);
+  assert.equal(group.buckets[0].resetTime, quotaInfo.resetTime);
+  assert.equal(group.buckets[1].remainingFraction, 0);
+  assert.deepEqual(geminiModelGroups({ models: {} }), []);
+});
 
 test('Antigravity merges partial daily results until Gemini appears', async () => {
   const calls = [];

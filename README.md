@@ -7,10 +7,14 @@ CLIProxyAPI. It connects multiple credential and model sources behind one CPA
 provider identity. The current release supports Kiro, Cline and WorkBuddy OAuth.
 
 The production runtime consists only of CLIProxyAPI and
-`cpa-provider-nexus-v0.11.5.so` (or `.dylib` on macOS, `.dll` on Windows). Kiro Gateway is the protocol reference and is not a
+`cpa-provider-nexus-v0.11.6.so` (or `.dylib` on macOS, `.dll` on Windows). Kiro Gateway is the protocol reference and is not a
 sidecar or runtime dependency.
 
 ## Current release
+
+### v0.11.6 · 2026-12-27
+
+- 移除 Antigravity 沙箱查询。汇总缺少 Gemini 时使用模型额度和重置时间，不推断窗口长度。
 
 ### v0.11.5 · 2026-12-27
 
@@ -393,7 +397,7 @@ docker build --platform linux/amd64 --output type=local,dest=dist .
 The artifact is written to:
 
 ```text
-dist/linux/amd64/cpa-provider-nexus-v0.11.5.so
+dist/linux/amd64/cpa-provider-nexus-v0.11.6.so
 ```
 
 ## Install
@@ -403,11 +407,11 @@ subdirectory. Copy the versioned library using either layout:
 
 ```bash
 # Flat layout, such as the default /CLIProxyAPI/plugins mount:
-cp dist/linux/amd64/cpa-provider-nexus-v0.11.5.so plugins/
+cp dist/linux/amd64/cpa-provider-nexus-v0.11.6.so plugins/
 
 # Or platform-specific layout:
 mkdir -p plugins/linux/amd64
-cp dist/linux/amd64/cpa-provider-nexus-v0.11.5.so plugins/linux/amd64/
+cp dist/linux/amd64/cpa-provider-nexus-v0.11.6.so plugins/linux/amd64/
 ```
 
 Enable the plugin in `config.yaml`:

@@ -4,7 +4,7 @@ import './style.css';
 import { RequestHistory } from './RequestHistory.jsx';
 import { AccountActions, Access } from './Access.jsx';
 import { managedFetch } from './auth.js';
-import { identify, identity, observed, quotaScheduler, resolveQuota, nativeQuota, collectAntigravityQuota } from './quota.js';
+import { identify, identity, observed, quotaScheduler, resolveQuota, nativeQuota, collectAntigravityQuota, geminiModelGroups } from './quota.js';
 import { expandPlans, fingerprint, persistPlans } from './plans.js';
 import { LayoutGrid, List, MoreHorizontal, Plus, Copy, Pencil, X, RefreshCw, Clock, Download, Trash2, Boxes, ArrowLeft, ChevronDown } from 'lucide-react';
 import antigravityIcon from './assets/antigravity.svg';
@@ -149,8 +149,8 @@ const CODEX_HEADERS = {
 // retrieveUserQuotaSummary.
 const ANTIGRAVITY_QUOTA_URLS = [
   'https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary',
-  'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:retrieveUserQuotaSummary',
   'https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary',
+  'https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels',
 ];
 const ANTIGRAVITY_LOAD_CODE_ASSIST_URL = 'https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist';
 const ANTIGRAVITY_USER_AGENT = 'antigravity/cli/1.0.13 (aidev_client; os_type=darwin; arch=arm64)';
@@ -508,7 +508,9 @@ async function fetchAntigravityQuota(mgmtKey, file) {
       throw Object.assign(Error(`上游 HTTP ${result.statusCode}`), { status: result.statusCode });
     }
     const payload = parseAntigravityPayload(result.body ?? result.bodyText);
-    const groups = buildAntigravityQuotaGroups(payload);
+    const groups = url.endsWith(':fetchAvailableModels')
+      ? geminiModelGroups(payload)
+      : buildAntigravityQuotaGroups(payload);
     return { groups, serverTimeOffsetMs: antigravityServerTimeOffset(result.header) };
   });
   return { ...summary, subscription };

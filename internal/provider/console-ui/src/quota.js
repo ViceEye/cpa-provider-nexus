@@ -288,6 +288,27 @@ function compareQuotaWindows(a, b) {
   return rank(a) - rank(b);
 }
 
+export function geminiModelGroups(payload) {
+  const pools = new Map();
+  for (const [model, entry] of Object.entries(payload?.models ?? {})) {
+    if (!/^gemini-/i.test(model)) continue;
+    const info = entry?.quotaInfo ?? entry?.quota_info;
+    const remainingFraction = number(info?.remainingFraction ?? info?.remaining_fraction);
+    if (remainingFraction === null || remainingFraction < 0 || remainingFraction > 1) continue;
+    const resetTime = text(info.resetTime ?? info.reset_time);
+    const key = JSON.stringify([remainingFraction, resetTime]);
+    if (!pools.has(key)) pools.set(key, { remainingFraction, resetTime, models: [] });
+    pools.get(key).models.push(model);
+  }
+  if (!pools.size) return [];
+  const buckets = [...pools.values()].map(({ remainingFraction, resetTime, models }, i) => ({
+    id: `gemini-model-${i}`, window: '', remainingFraction, resetTime,
+    label: pools.size === 1 ? 'Gemini 模型额度' : models.sort()[0],
+    description: models.join(', '),
+  }));
+  return [{ id: 'gemini-models', label: 'Gemini models', buckets }];
+}
+
 export async function collectAntigravityQuota(urls, fetchSummary) {
   const groups = new Map();
   let serverTimeOffsetMs = null;
