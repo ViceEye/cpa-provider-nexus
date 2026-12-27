@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   identify,
+  collectAntigravityQuota,
   observed,
   standardQuota,
   nativeQuota,
@@ -10,6 +11,40 @@ import {
   identity,
 } from './quota.js';
 import { expandPlans, fingerprint, persistPlans } from './plans.js';
+
+test('Antigravity merges partial daily results until Gemini appears', async () => {
+  const calls = [];
+  const weekly = { id: 'claude-week', window: 'weekly', remainingFraction: 0 };
+  const result = await collectAntigravityQuota([1, 2, 3, 4], async (n) => {
+    calls.push(n);
+    if (n === 2) throw Error('network');
+    return {
+      serverTimeOffsetMs: n,
+      groups: n === 1 ? [{ id: 'claude', buckets: [weekly] }] : [
+        { id: 'claude', buckets: [{ ...weekly, remainingFraction: 1 }, { id: 'short', window: '5h' }] },
+        { id: 'pool', buckets: [{ id: 'gemini-week', window: 'weekly' }] },
+      ],
+    };
+  });
+  assert.deepEqual(calls, [1, 2, 3]);
+  assert.equal(result.serverTimeOffsetMs, 1);
+  assert.deepEqual(result.groups[0].buckets, [{ id: 'short', window: '5h' }, weekly]);
+  assert.equal(result.groups[1].buckets[0].id, 'gemini-week');
+});
+
+test('Antigravity preserves partial data and stops on auth or rate limits', async () => {
+  for (const status of [401, 403, 429]) {
+    const error = Object.assign(Error('stop'), { status });
+    let calls = 0;
+    const fetch = async () => { calls++; throw error; };
+    await assert.rejects(collectAntigravityQuota([1, 2], fetch), error);
+    const groups = [{ id: 'claude', buckets: [{ id: 'short', window: '5h' }] }];
+    const result = await collectAntigravityQuota([0, 1, 2], async n => n ? fetch() : { groups });
+    assert.deepEqual(result.groups, groups);
+    assert.equal(calls, 2);
+  }
+  await assert.rejects(collectAntigravityQuota([1], async () => ({ groups: [] })), /空的额度/);
+});
 
 test('registered and declarative providers are discoverable independently of filenames', async () => {
   const f = { name: 'codex-abc.json', provider: 'fixture', auth_index: '1' };

@@ -279,6 +279,45 @@ export async function nativeQuota(file, call) {
   ]);
 }
 
+function compareQuotaWindows(a, b) {
+  const rank = ({ window }) => {
+    const key = window.trim().toLowerCase();
+    if (['5h', 'five-hour', 'five_hour'].includes(key)) return 0;
+    return ['weekly', 'week'].includes(key) ? 1 : 2;
+  };
+  return rank(a) - rank(b);
+}
+
+export async function collectAntigravityQuota(urls, fetchSummary) {
+  const groups = new Map();
+  let serverTimeOffsetMs = null;
+  let failure = Error('Antigravity 返回了空的额度分组');
+  for (const url of urls) {
+    let summary;
+    try {
+      summary = await fetchSummary(url);
+    } catch (error) {
+      if (error.name === 'AbortError') throw error;
+      failure = error;
+      if ([401, 403, 429].includes(error.status)) break;
+      continue;
+    }
+    if (!groups.size && summary.groups.length) serverTimeOffsetMs = summary.serverTimeOffsetMs;
+    // A successful daily endpoint can omit the entire Gemini pool.
+    for (const group of summary.groups) {
+      const merged = groups.get(group.id) ?? { ...group, buckets: [] };
+      for (const bucket of group.buckets) {
+        if (!merged.buckets.some((b) => b.id === bucket.id)) merged.buckets.push(bucket);
+      }
+      merged.buckets.sort(compareQuotaWindows);
+      groups.set(group.id, merged);
+    }
+    if (summary.groups.some((g) => g.buckets.some((b) => /^gemini-/i.test(b.id)))) break;
+  }
+  if (!groups.size) throw failure;
+  return { groups: [...groups.values()], serverTimeOffsetMs };
+}
+
 export async function resolveQuota(file, adapters) {
   if (!file.canRefresh) throw Error('无主动查询能力');
   if (file.standard) {

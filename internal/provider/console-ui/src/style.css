@@ -1132,21 +1132,6 @@ body {
   flex: 0 0 auto;
 }
 
-.quotaTriggerRowActions .toggle {
-  width: 42px;
-  height: 24px;
-  padding: 3px;
-}
-
-.quotaTriggerRowActions .toggleThumb {
-  width: 18px;
-  height: 18px;
-}
-
-.quotaTriggerRowActions .toggle.checked .toggleThumb {
-  transform: translateX(18px);
-}
-
 .quotaBox {
   display: flex;
   flex-direction: column;
@@ -1683,6 +1668,7 @@ body {
 /* ----- card footer actions ----- */
 .actions {
   margin-top: auto;
+  container-type: inline-size;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1722,27 +1708,43 @@ body {
   align-items: center;
   gap: 8px;
   flex: 0 0 auto;
+  margin-left: auto;
 }
 
 .toggleLabel {
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
   font-size: 12px;
+  line-height: 1;
+  min-width: 3em;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.toggleWrap:has([aria-checked="true"]) .toggleLabel {
+  color: var(--success-badge-text);
 }
 
 .toggle {
-  position: relative;
-  width: 56px;
-  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 44px;
+  width: 44px;
+  height: 24px;
   padding: 3px;
   border: 0;
   border-radius: 9999px;
-  background: var(--text-tertiary);
+  background: color-mix(in srgb, var(--text-tertiary) 75%, var(--bg-secondary));
   cursor: pointer;
   transition: background-color 150ms ease;
 }
 
-.toggle.checked {
-  background: var(--primary-color);
+.toggle[aria-checked="true"] {
+  background: var(--viz-success);
+}
+
+.toggle:focus-visible {
+  outline: 2px solid var(--text-primary);
+  outline-offset: 2px;
 }
 
 .toggle:disabled {
@@ -1752,15 +1754,24 @@ body {
 
 .toggleThumb {
   display: block;
-  width: 24px;
-  height: 24px;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
-  background: var(--primary-contrast);
+  background: #fff;
+  box-shadow: 0 1px 3px #0003;
   transition: transform 150ms ease;
 }
 
-.toggle.checked .toggleThumb {
-  transform: translateX(26px);
+.toggle[aria-checked="true"] .toggleThumb {
+  transform: translateX(20px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toggle, .toggleThumb { transition: none; }
+}
+
+@container (max-width: 297px) {
+  .toggleLabel { display: none; }
 }
 
 .iconButton {
@@ -1977,7 +1988,6 @@ dialog::backdrop {background:#12192266}
   .nx-filters .btn {font-size:12px;padding:6px}
   .grid .card {padding:12px}
   .actionsMain {gap:4px}
-  .toggleLabel {display:none}
   .actions {gap:6px}
   dialog.quotaTriggerModal {padding:0 14px 14px}
   .nx-point {grid-template-columns:98px minmax(0,1fr) 32px;gap:5px}

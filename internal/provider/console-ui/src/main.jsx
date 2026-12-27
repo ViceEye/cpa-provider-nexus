@@ -4,7 +4,7 @@ import './style.css';
 import { RequestHistory } from './RequestHistory.jsx';
 import { AccountActions, Access } from './Access.jsx';
 import { managedFetch } from './auth.js';
-import { identify, identity, observed, quotaScheduler, resolveQuota, nativeQuota } from './quota.js';
+import { identify, identity, observed, quotaScheduler, resolveQuota, nativeQuota, collectAntigravityQuota } from './quota.js';
 import { expandPlans, fingerprint, persistPlans } from './plans.js';
 import { LayoutGrid, List, MoreHorizontal, Plus, Copy, Pencil, X, RefreshCw, Clock, Download, Trash2, Boxes, ArrowLeft, ChevronDown } from 'lucide-react';
 import antigravityIcon from './assets/antigravity.svg';
@@ -409,15 +409,7 @@ function buildAntigravityQuotaGroups(payload) {
       id: groupId,
       label,
       description: normalizeAntigravityString(group.description),
-      buckets: buckets.sort((a, b) => {
-        const rank = (value) => {
-          const key = value.trim().toLowerCase();
-          if (key === '5h' || key === 'five-hour' || key === 'five_hour') return 0;
-          if (key === 'weekly' || key === 'week') return 1;
-          return 2;
-        };
-        return rank(a.window) - rank(b.window);
-      }),
+      buckets,
     });
     return result;
   }, []);
@@ -504,9 +496,7 @@ async function fetchAntigravityQuota(mgmtKey, file) {
     /* Quota data remains useful when subscription lookup fails. */
   }
 
-  let lastError = '';
-  let lastStatus = 0;
-  for (const url of ANTIGRAVITY_QUOTA_URLS) {
+  const summary = await collectAntigravityQuota(ANTIGRAVITY_QUOTA_URLS, async (url) => {
     const result = await apiCall(mgmtKey, {
       authIndex: file.auth_index,
       method: 'POST',
@@ -515,20 +505,13 @@ async function fetchAntigravityQuota(mgmtKey, file) {
       data: JSON.stringify({ project: projectId }),
     });
     if (result.statusCode < 200 || result.statusCode >= 300) {
-      lastStatus = result.statusCode;
-      if ([401,403,429].includes(lastStatus)) throw Error(`上游 HTTP ${lastStatus}`);
-      lastError = result.body?.error?.message || result.body?.message || `HTTP ${result.statusCode}`;
-      continue;
+      throw Object.assign(Error(`上游 HTTP ${result.statusCode}`), { status: result.statusCode });
     }
     const payload = parseAntigravityPayload(result.body ?? result.bodyText);
     const groups = buildAntigravityQuotaGroups(payload);
-    if (!groups.length) {
-      lastError = 'Antigravity 返回了空的额度分组';
-      continue;
-    }
-    return { groups, subscription, serverTimeOffsetMs: antigravityServerTimeOffset(result.header) };
-  }
-  throw Error(lastError || `额度接口返回 ${lastStatus || '错误'}`);
+    return { groups, serverTimeOffsetMs: antigravityServerTimeOffset(result.header) };
+  });
+  return { ...summary, subscription };
 }
 
 function fmtNum(n) {
@@ -1144,7 +1127,7 @@ function Card({ file, mgmtKey, onChanged, result, refresh, planCount, onOpenQuot
         method: 'PATCH',
         body: JSON.stringify({ name: file.name, disabled: !disabled }),
       });
-      onChanged();
+      await onChanged();
     } catch (e) {
       setActionError(`状态更新失败：${e.message}`);
     } finally {
@@ -1352,10 +1335,13 @@ function Card({ file, mgmtKey, onChanged, result, refresh, planCount, onOpenQuot
           </details>
         </div>
         <div className="toggleWrap">
-          <span className="toggleLabel">启用</span>
+          <span className="toggleLabel">{disabled ? '已停用' : '已启用'}</span>
           <button
-            className={`toggle ${disabled ? '' : 'checked'}`}
+            type="button"
+            className="toggle"
             role="switch"
+            aria-label={`${label} · ${account} 凭证启用状态`}
+            aria-busy={statusUpdating}
             aria-checked={!disabled}
             onClick={toggleStatus}
             disabled={statusUpdating}
@@ -1878,7 +1864,7 @@ function QuotaTriggerPanel({ mgmtKey, files, targetAuthIndex, onClose, onChanged
                   {schedule.last_status && schedule.last_status!=='pending' && <div className={`quotaTriggerRowStatus ${schedule.last_status === 'error' ? 'quotaTriggerStatusError' : 'quotaTriggerStatusSuccess'}`} title={schedule.last_error || status}>{status}</div>}
                 </div>
                 <div className="quotaTriggerRowActions" inert={needsReview || loading || busy ? true : undefined}>
-                  <button type="button" className={`toggle ${schedule.enabled !== false ? 'checked' : ''}`} role="switch" aria-checked={schedule.enabled !== false} onClick={() => toggleSchedule(schedule)} disabled={busy || isRunning || (!schedule.enabled && (!file || file.disabled))} title={schedule.enabled === false ? '启用计划' : '停用计划'}><span className="toggleThumb" /></button>
+                  <button type="button" className="toggle" role="switch" aria-label={`${schedule.time} ${schedule.model} 计划启用状态`} aria-checked={schedule.enabled !== false} onClick={() => toggleSchedule(schedule)} disabled={busy || isRunning || (!schedule.enabled && (!file || file.disabled))} title={schedule.enabled === false ? '启用计划' : '停用计划'}><span className="toggleThumb" /></button>
                   <button type="button" className="btn iconButton" onClick={() => runNow(schedule)} disabled={!file || file.disabled || busy || isRunning || !schedule.enabled} title="立即触发" aria-label="立即触发">{isRunning ? <RefreshIcon /> : <PlayIcon />}</button>
                   <button type="button" className="btn iconButton" onClick={() => editSchedule(schedule,true)} disabled={!file || file.disabled || busy} title="复制计划" aria-label="复制计划"><Copy size={15}/></button>
                   <button type="button" className="btn iconButton" onClick={() => editSchedule(schedule)} disabled={!file || file.disabled || saving || isRunning} title="编辑计划" aria-label="编辑计划"><Pencil size={15}/></button>
