@@ -1192,6 +1192,8 @@ body {
 }
 
 .quotaBar {
+  --nx-ok: var(--viz-success);
+  --nx-bad: var(--viz-failure);
   height: 7px;
   border-radius: 8px;
   background: color-mix(in srgb, var(--text-quaternary) 26%, transparent);
@@ -1601,22 +1603,22 @@ body {
   background: color-mix(in srgb, var(--text-primary) 8%, transparent);
 }
 
-.antigravityQuotaSection .quotaBarFill {
+.quotaSection .quotaBarFill {
   display: block;
   height: 100%;
   border-radius: 9999px;
   transition: width 360ms var(--ease-out-strong);
 }
 
-.antigravityQuotaSection .quotaBarFillHigh {
+.quotaSection .quotaBarFillHigh {
   background: var(--viz-success);
 }
 
-.antigravityQuotaSection .quotaBarFillMedium {
+.quotaSection .quotaBarFillMedium {
   background: var(--quota-medium-color);
 }
 
-.antigravityQuotaSection .quotaBarFillLow {
+.quotaSection .quotaBarFillLow {
   background: var(--viz-failure);
 }
 

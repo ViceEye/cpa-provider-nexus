@@ -46,6 +46,8 @@ export async function officialQuota(login, file) {
 export function OfficialQuota({ value }) {
   const { Body } = QUOTA_ADAPTERS[value.type];
   return <I18nextProvider i18n={i18n}>
-    <div className="quotaSection"><Body quota={value.state} classes={classes}/></div>
+    <div className={`quotaSection${value.type === 'antigravity' ? ' antigravityQuotaSection' : ''}`}>
+      <Body quota={value.state} classes={classes}/>
+    </div>
   </I18nextProvider>;
 }

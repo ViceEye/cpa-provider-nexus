@@ -59,6 +59,9 @@ func (a billingAccount) credits(prefix string) (limit, used, remaining float64, 
 	limit, hasLimit := a.number(key+"SizePrecise", "Precise"+key, key+"Size", key)
 	used, hasUsed := a.number(key+"UsedPrecise", "Precise"+key+"Used", key+"Used")
 	remaining, hasRemaining := a.number(key+"RemainPrecise", key+"Remain")
+	if !hasLimit && hasUsed && hasRemaining {
+		limit, hasLimit = used+remaining, true
+	}
 	if !hasLimit || limit < 0 || (!hasUsed && !hasRemaining) {
 		return 0, 0, 0, false
 	}
@@ -100,7 +103,7 @@ func (a billingAccount) pack() (creditPack, bool) {
 	if !ok {
 		p.limit, p.used, p.remaining, ok = a.credits("")
 	}
-	if p.end.IsZero() && p.cadence == "bonus" {
+	if !expiry.IsZero() && p.cadence == "bonus" {
 		p.end = expiry
 	}
 	return p, ok
@@ -142,6 +145,7 @@ func Usage(raw []byte) ([]byte, error) {
 	}
 
 	headers := buildWorkBuddyHeaders(cred, false)
+	headers.Set("Accept", "application/json")
 	resp, err := hostHTTP(hostHTTPRequest{
 		HostCallbackID: callbackID,
 		Method:         http.MethodPost,
@@ -162,7 +166,9 @@ func Usage(raw []byte) ([]byte, error) {
 		}
 		cred = refreshed
 		conn.SaveRefresh(callHost, cred)
-		resp, err = hostHTTP(hostHTTPRequest{HostCallbackID: callbackID, Method: http.MethodPost, URL: usageURL, Headers: buildWorkBuddyHeaders(cred, false), Body: []byte("{}")})
+		headers = buildWorkBuddyHeaders(cred, false)
+		headers.Set("Accept", "application/json")
+		resp, err = hostHTTP(hostHTTPRequest{HostCallbackID: callbackID, Method: http.MethodPost, URL: usageURL, Headers: headers, Body: []byte("{}")})
 		if err != nil {
 			return managementJSON(http.StatusOK, map[string]any{"accounts": []map[string]any{{"status": "error", "error": "WorkBuddy usage retry failed"}}}), nil
 		}
@@ -216,9 +222,12 @@ func Usage(raw []byte) ([]byte, error) {
 	for _, acc := range accounts {
 		p, ok := acc.pack()
 		if !ok {
-			return managementJSON(http.StatusOK, map[string]any{"accounts": []map[string]any{{"status": "error", "error": "Missing WorkBuddy credit data"}}}), nil
+			continue
 		}
 		packs = append(packs, p)
+	}
+	if len(packs) == 0 {
+		return managementJSON(http.StatusOK, map[string]any{"accounts": []map[string]any{{"status": "error", "error": "Missing WorkBuddy credit data"}}}), nil
 	}
 	sort.SliceStable(packs, func(i, j int) bool {
 		a, b := packs[i], packs[j]
@@ -272,16 +281,19 @@ func Usage(raw []byte) ([]byte, error) {
 		}
 	}
 
-	return managementJSON(http.StatusOK, map[string]any{
-		"accounts": []map[string]any{{
-			"status":       "ok",
-			"name":         accountName,
-			"plan":         packs[0].name,
-			"subscription": "WorkBuddy",
-			"balance":      totalRemaining,
-			"unit":         "credit",
-			"quotas":       quotas,
-			"usage":        usage,
-		}},
-	}), nil
+	account := map[string]any{
+		"status":       "ok",
+		"name":         accountName,
+		"plan":         packs[0].name,
+		"subscription": "WorkBuddy",
+		"unit":         "credit",
+		"quotas":       quotas,
+		"usage":        usage,
+	}
+	if len(packs) == len(accounts) {
+		account["balance"] = totalRemaining
+	} else {
+		account["warning"] = "部分积分包数据缺失，仅显示可核实的额度"
+	}
+	return managementJSON(http.StatusOK, map[string]any{"accounts": []map[string]any{account}}), nil
 }

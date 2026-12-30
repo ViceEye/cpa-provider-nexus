@@ -171,7 +171,7 @@ function WorkBuddyQuota({ account }) {
               <span>已用 {fmtNum(used)} / {fmtNum(limit)}</span>
               <span>剩余 {fmtNum(remaining)} credit</span>
             </div>
-            {end && <small className="muted">{cadence === 'bonus' ? '到期日' : '本期截止'} {end}</small>}
+            {end && <small className="muted">{cadence === 'bonus' ? '到期日' : '重置日'} {end}</small>}
           </div>
         );
       }) : <div className="quotaEmpty">暂无有效积分包</div>}
@@ -215,8 +215,10 @@ function QuotaSection({ account, brandIcon }) {
             </div>
             <div className="quotaItemFoot">
               <span>{over ? '已超额' : `剩余 ${fmtNum(u.remaining)}`}</span>
-              <span className={over ? 'overPct' : ''}>{pct.toFixed(1)}%</span>
+              <span className={over ? 'overPct' : ''}>已用 {pct.toFixed(1)}%</span>
             </div>
+            {u.cadence === 'trial' && u.period_end && <small className="muted">试用到期 {formatDate(u.period_end)}</small>}
+            {u.next_reset && u.next_reset !== account.next_reset && <small className="muted">重置于 {formatDate(u.next_reset)}</small>}
             {over && (
               <div className="overageRow">
                 <span>超额 {fmtNum(overages)} {esc(u.unit || '')}</span>
@@ -335,17 +337,31 @@ function ClineQuotaSection({ account, brandIcon }) {
       <div className="quotaHead">
         <span className="quotaTitle">
           {brandIcon && <img src={brandIcon} alt="" className="quotaBrandIcon" />}
-          {esc(account?.plan || 'Cline Free')}
+          {esc(account?.plan || 'Cline')}
         </span>
         {account?.email && <span className="quotaReset" title={account.email}>{account.email}</span>}
       </div>
 
       {balance != null && (
         <div className="clineCredits">
-          <span>Credits</span>
-          <strong>{fmtNum(balance)}</strong>
+          <span>账户余额</span>
+          <strong>{account.unit === 'USD' ? Number(balance).toLocaleString('en-US', {
+            style: 'currency', currency: 'USD', maximumFractionDigits: 6,
+          }) : `${fmtNum(balance)} credit`}</strong>
         </div>
       )}
+      {account.usage?.map(row => (
+        <div className="quotaItem" key={row.resource_type}>
+          <div className="nx-split">
+            <span>{row.display_name}限额</span>
+            <b>剩余 {fmtNum(row.remaining)}%</b>
+          </div>
+          <div className="quotaBar">
+            <i style={{width:`${row.remaining}%`,background:row.remaining < 15 ? 'var(--nx-bad)' : 'var(--nx-ok)'}} />
+          </div>
+          {row.next_reset && <small className="muted">重置于 {formatDate(row.next_reset)}</small>}
+        </div>
+      ))}
 
       <div className="clineFreeStatus">
         <div className="clineFreeStatusHead">
@@ -738,6 +754,7 @@ function Card({ file, mgmtKey, onChanged, result, refresh, planCount, onOpenQuot
       </div>}
 
       <div className={`nx-quota${compact?' compact':''}`} aria-busy={!!result?.loading}>
+        {result?.source==='nexus' && quota?.warning && <div className="muted" role="status">{quota.warning}</div>}
         {result?.loading && !quota && !observation && !displayedClineQuota ? <div className="nx-loading" role="status">正在查询额度</div> :
           quota ? (result.source==='official' ? <OfficialQuota value={quota}/> :
           result.source==='nexus' && providerKey==='workbuddy' ? <WorkBuddyQuota account={quota}/> :

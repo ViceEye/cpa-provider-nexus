@@ -74,7 +74,9 @@ func TestLoadKiroQuotasReturnsSanitizedUsage(t *testing.T) {
             "resourceType":"CREDIT","displayName":"Credit","unit":"INVOCATIONS","currency":"USD",
             "currentUsageWithPrecision":2165.69,"usageLimitWithPrecision":2000,
             "currentOveragesWithPrecision":165.69,"overageCapWithPrecision":10000,
-            "overageRate":0.04,"overageCharges":6.6276,"nextDateReset":1788220800
+            "overageRate":0.04,"overageCharges":6.6276,"nextDateReset":1788220800,
+            "freeTrialInfo":{"freeTrialStatus":"ACTIVE","freeTrialExpiry":1893456000000,
+              "currentUsageWithPrecision":0,"currentUsage":4,"usageLimit":20}
           }]
         }`)}, nil
 	}
@@ -86,8 +88,11 @@ func TestLoadKiroQuotasReturnsSanitizedUsage(t *testing.T) {
 	if len(accounts) != 1 || accounts[0].Status != "ok" || accounts[0].Subscription != "KIRO PRO+" {
 		t.Fatalf("accounts = %#v", accounts)
 	}
-	if len(accounts[0].Usage) != 1 || accounts[0].Usage[0].CurrentUsage != 2165.69 || accounts[0].Usage[0].Remaining != 0 {
+	if len(accounts[0].Usage) != 2 || accounts[0].Usage[0].CurrentUsage != 2165.69 || accounts[0].Usage[0].Remaining != 0 {
 		t.Fatalf("usage = %#v", accounts[0].Usage)
+	}
+	if trial := accounts[0].Usage[1]; trial.Remaining != 20 || trial.Cadence != "trial" || trial.PeriodEnd != "2030-01-01T00:00:00Z" {
+		t.Fatal(trial)
 	}
 	if accounts[0].Usage[0].UsagePercent <= 100 || accounts[0].Usage[0].OverageCharges <= 0 {
 		t.Fatalf("usage percentage/overage = %#v", accounts[0].Usage[0])

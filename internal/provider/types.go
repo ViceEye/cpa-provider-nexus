@@ -11,7 +11,7 @@ import (
 const (
 	providerID    = "nexus"
 	pluginName    = "cpa-provider-nexus"
-	pluginVersion = "0.12.0"
+	pluginVersion = "0.12.1"
 	defaultRegion = "us-east-1"
 	nexusLogoPath = "/v0/resource/plugins/" + pluginName + "/icon.svg"
 
@@ -233,14 +233,25 @@ type kiroCatalogResponse struct {
 	DefaultModel *kiroCatalogModel  `json:"defaultModel,omitempty"`
 }
 
+type kiroAmounts struct {
+	CurrentUsage *float64 `json:"currentUsageWithPrecision"`
+	UsageLimit   *float64 `json:"usageLimitWithPrecision"`
+	PlainUsage   *float64 `json:"currentUsage"`
+	PlainLimit   *float64 `json:"usageLimit"`
+}
+
 type kiroUsageBreakdown struct {
+	kiroAmounts
+	Trial *struct {
+		kiroAmounts
+		Status string  `json:"freeTrialStatus"`
+		Expiry float64 `json:"freeTrialExpiry"`
+	} `json:"freeTrialInfo"`
 	ResourceType      string  `json:"resourceType"`
 	DisplayName       string  `json:"displayName"`
 	DisplayNamePlural string  `json:"displayNamePlural"`
 	Unit              string  `json:"unit"`
 	Currency          string  `json:"currency"`
-	CurrentUsage      float64 `json:"currentUsageWithPrecision"`
-	UsageLimit        float64 `json:"usageLimitWithPrecision"`
 	CurrentOverages   float64 `json:"currentOveragesWithPrecision"`
 	OverageCap        float64 `json:"overageCapWithPrecision"`
 	OverageRate       float64 `json:"overageRate"`

@@ -14,6 +14,10 @@ import (
 func testJSON(v any) []byte { b, _ := json.Marshal(v); return b }
 
 func TestWorkBuddyBillingPacks(t *testing.T) {
+	inferred, ok := (billingAccount{"CapacityUsedPrecise": "0.75", "CapacityRemainPrecise": "1.25", "CycleEndTime": "2030-01-01T00:00:00Z", "DeductionEndTime": "2030-01-02T00:00:00Z"}).pack()
+	if !ok || inferred.limit != 2 || inferred.cadence != "bonus" || inferred.end.Day() != 2 {
+		t.Fatal(inferred)
+	}
 	start := "2026-12-01 00:00:00"
 	end := "2026-12-31 23:59:59"
 	acc := billingAccount{

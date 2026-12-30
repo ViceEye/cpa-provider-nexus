@@ -20,6 +20,7 @@ type quotaAccount struct {
 	Label            string                        `json:"label,omitempty"`
 	Status           string                        `json:"status"`
 	Error            string                        `json:"error,omitempty"`
+	Warning          string                        `json:"warning,omitempty"`
 	Plan             string                        `json:"plan,omitempty"`
 	Balance          *float64                      `json:"balance,omitempty"`
 	Unit             string                        `json:"unit,omitempty"`
@@ -35,10 +36,15 @@ type quotaAccount struct {
 }
 
 type quotaCredit struct {
-	Name      string  `json:"name"`
-	Remaining float64 `json:"remaining"`
-	Unlimited bool    `json:"unlimited,omitempty"`
-	Unit      string  `json:"unit,omitempty"`
+	Total     *float64 `json:"total,omitempty"`
+	Used      *float64 `json:"used,omitempty"`
+	Recurring *bool    `json:"recurring,omitempty"`
+	ResetAt   string   `json:"reset_at,omitempty"`
+	ExpiresAt string   `json:"expires_at,omitempty"`
+	Name      string   `json:"name"`
+	Remaining float64  `json:"remaining"`
+	Unlimited bool     `json:"unlimited,omitempty"`
+	Unit      string   `json:"unit,omitempty"`
 }
 
 type quotaUsageBreakdown struct {
@@ -486,6 +492,14 @@ func queryKiroQuota(account *quotaAccount, auth pluginrpc.QuotaCredential) error
 		auth.SaveRefresh(callHostCall, cred)
 	}
 	resp, errHTTP := callKiroUsageLimits(cred, callbackID, loadedConfig().UsageURL)
+	if errHTTP == nil && (resp.StatusCode == 401 || resp.StatusCode == 403) {
+		refreshed, err := refreshCredential(cred, callbackID)
+		if err != nil {
+			return err
+		}
+		auth.SaveRefresh(callHostCall, refreshed)
+		resp, errHTTP = callKiroUsageLimits(refreshed, callbackID, loadedConfig().UsageURL)
+	}
 	if errHTTP != nil {
 		return fmt.Errorf("query Kiro quota: %w", errHTTP)
 	}
@@ -502,26 +516,43 @@ func queryKiroQuota(account *quotaAccount, auth pluginrpc.QuotaCredential) error
 	account.DaysUntilReset = usage.DaysUntilReset
 	account.NextReset = unixFloatTime(usage.NextDateReset)
 	for _, item := range usage.UsageBreakdownList {
-		remaining := item.UsageLimit - item.CurrentUsage
-		if remaining < 0 {
-			remaining = 0
-		}
-		percent := float64(0)
-		if item.UsageLimit > 0 {
-			percent = item.CurrentUsage / item.UsageLimit * 100
-		}
-		account.Usage = append(account.Usage, quotaUsageBreakdown{
+		row := quotaUsageBreakdown{
 			ResourceType: item.ResourceType,
 			DisplayName:  jsonx.NonEmpty(item.DisplayName, item.DisplayNamePlural),
 			Unit:         item.Unit, Currency: item.Currency,
-			CurrentUsage: item.CurrentUsage, UsageLimit: item.UsageLimit,
-			Remaining: remaining, UsagePercent: percent,
 			CurrentOverages: item.CurrentOverages, OverageCap: item.OverageCap,
 			OverageRate: item.OverageRate, OverageCharges: item.OverageCharges,
-			NextReset: unixFloatTime(item.NextDateReset),
-		})
+			NextReset: jsonx.NonEmpty(unixFloatTime(item.NextDateReset), account.NextReset),
+		}
+		account.addKiroRow(row, item.kiroAmounts)
+		if trial := item.Trial; trial != nil && (trial.Status == "" || strings.EqualFold(trial.Status, "ACTIVE")) {
+			account.addKiroRow(quotaUsageBreakdown{
+				ResourceType: item.ResourceType + "_TRIAL", DisplayName: row.DisplayName + " · 试用",
+				Unit: item.Unit, Cadence: "trial", PeriodEnd: unixFloatTime(trial.Expiry),
+			}, trial.kiroAmounts)
+		}
 	}
 	return nil
+}
+
+func (account *quotaAccount) addKiroRow(row quotaUsageBreakdown, amounts kiroAmounts) {
+	used, limit := amounts.CurrentUsage, amounts.UsageLimit
+	if used == nil {
+		used = amounts.PlainUsage
+	}
+	if limit == nil {
+		limit = amounts.PlainLimit
+	}
+	if used == nil || limit == nil || *limit < 0 || *used < 0 {
+		account.Warning = "部分 Kiro 额度字段缺失"
+		return
+	}
+	row.CurrentUsage, row.UsageLimit = *used, *limit
+	row.Remaining = max(0, *limit-*used)
+	if *limit > 0 {
+		row.UsagePercent = *used / *limit * 100
+	}
+	account.Usage = append(account.Usage, row)
 }
 
 func callKiroUsageLimits(cred credential, callbackID, configuredURL string) (hostHTTPResponse, error) {
@@ -536,6 +567,7 @@ func callKiroUsageLimits(cred credential, callbackID, configuredURL string) (hos
 		URL:            endpoint,
 		Headers: http.Header{
 			"Authorization":               []string{"Bearer " + cred.AccessToken},
+			"Accept":                      []string{"application/json"},
 			"User-Agent":                  []string{"aws-sdk-js/1.0.0 ua/2.1 os/linux lang/js md/nodejs api/codewhispererruntime#1.0.0 m/N,E " + clientID},
 			"X-Amz-User-Agent":            []string{"aws-sdk-js/1.0.0 " + clientID},
 			"X-Amzn-Codewhisperer-Optout": []string{"true"},
@@ -585,6 +617,9 @@ func persistCredentialByNameBestEffort(name string, cred credential) {
 }
 
 func unixFloatTime(value float64) string {
+	if value >= 1e12 {
+		value /= 1000
+	}
 	if value <= 0 {
 		return ""
 	}

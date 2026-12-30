@@ -44,22 +44,6 @@ type clineTokenResponse struct {
 	} `json:"data"`
 }
 
-// clineUser is the /users/me payload subset.
-type clineUser struct {
-	Data struct {
-		ID          string `json:"id"`
-		Email       string `json:"email"`
-		DisplayName string `json:"displayName"`
-	} `json:"data"`
-}
-
-// clineBalance is the /users/{uid}/balance payload subset.
-type clineBalance struct {
-	Data struct {
-		Balance float64 `json:"balance"`
-	} `json:"data"`
-}
-
 // authData mirrors pluginapi.AuthData (host connection record).
 type authData struct {
 	Provider         string            `json:"Provider"`
