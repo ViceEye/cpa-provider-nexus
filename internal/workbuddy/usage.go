@@ -203,6 +203,11 @@ func Usage(raw []byte) ([]byte, error) {
 	}
 
 	accounts := quotaResp.Data.Response.Data.Accounts
+	var billing *Billing
+	if usageURL == IntlUsageURL {
+		b := intlBilling(cred, callbackID)
+		billing = &b
+	}
 	if len(accounts) == 0 {
 		return managementJSON(http.StatusOK, map[string]any{
 			"accounts": []map[string]any{{
@@ -210,6 +215,7 @@ func Usage(raw []byte) ([]byte, error) {
 				"name":    cred.AccountName,
 				"plan":    "WorkBuddy",
 				"message": "Connected. No active credit package found.",
+				"billing": billing,
 			}},
 		}), nil
 	}
@@ -282,6 +288,7 @@ func Usage(raw []byte) ([]byte, error) {
 	}
 
 	account := map[string]any{
+		"billing":      billing,
 		"status":       "ok",
 		"name":         accountName,
 		"plan":         packs[0].name,
@@ -294,6 +301,9 @@ func Usage(raw []byte) ([]byte, error) {
 		account["balance"] = totalRemaining
 	} else {
 		account["warning"] = "部分积分包数据缺失，仅显示可核实的额度"
+	}
+	if billing != nil && billing.Available != nil {
+		account["balance"] = *billing.Available
 	}
 	return managementJSON(http.StatusOK, map[string]any{"accounts": []map[string]any{account}}), nil
 }

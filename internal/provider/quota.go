@@ -15,6 +15,7 @@ import (
 )
 
 type quotaAccount struct {
+	Billing          *workbuddy.Billing            `json:"billing,omitempty"`
 	AuthIndex        string                        `json:"auth_index"`
 	Name             string                        `json:"name"`
 	Label            string                        `json:"label,omitempty"`

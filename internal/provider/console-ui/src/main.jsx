@@ -153,8 +153,20 @@ function fmtNum(n) {
 
 function WorkBuddyQuota({ account }) {
   const periods = { daily: '每日', weekly: '每周', monthly: '每月', bonus: '赠送包' };
+  const billing = account.billing;
+  const check = billing?.checkin;
+  const bill = billing?.statement;
+  const credits = n => n == null ? '—' : n.toLocaleString('en-US', {maximumFractionDigits: 10});
+  const spend = row => `${row.calls} 次 · ${credits(row.credits)} 积分`;
   return (
     <div className="quotaBox">
+      {billing && <>
+        <div className="nx-split"><strong>可用 {credits(billing.available)} 积分</strong><span>冻结 {credits(billing.frozen)}</span></div>
+        <div className="nx-split">
+          <span>{check?.active === false ? '签到活动已结束' : check?.today_checked_in == null ? '签到状态未知' : check.today_checked_in ? `今日已签到 +${credits(check.today_credit)}` : '今日未签到'}</span>
+          {check?.cumulative_days != null && <span>累计 {check.cumulative_days} 天</span>}
+        </div>
+      </>}
       {account.usage?.length ? account.usage.map((item, i) => {
         const { usage_limit: limit, current_usage: used, remaining, cadence, period_end: end } = item;
         const pct = limit > 0 ? Math.max(0, Math.min(100, remaining / limit * 100)) : null;
@@ -175,6 +187,14 @@ function WorkBuddyQuota({ account }) {
           </div>
         );
       }) : <div className="quotaEmpty">暂无有效积分包</div>}
+      {billing && (bill ? <div className="quotaItem">
+        <div className="nx-split"><strong>消费明细</strong><small>{bill.date} UTC+8</small></div>
+        {bill.partial && <strong>数据不完整，仅统计已获取的记录</strong>}
+        <div className="nx-split"><span>今日</span><span>{spend(bill.today)}</span></div>
+        <div className="nx-split"><span>本月</span><span>{spend(bill.month)}</span></div>
+        {Object.entries(bill.models).map(([model, row]) =>
+          <div key={model} className="nx-split"><span>{model}</span><span>{spend(row)}</span></div>)}
+      </div> : <div className="quotaEmpty">消费明细暂不可用</div>)}
     </div>
   );
 }
